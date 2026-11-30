@@ -41,3 +41,10 @@ python-dotenv==1.2.4
 # and high-speed narrative compliance evaluation.
 google-genai>=0.1.1
 httpx>=0.28.1
+
+# ==============================================================================
+# Week 4 & 5 Milestones: Vector Solicitation RAG & Automated AI Verification
+# ==============================================================================
+chromadb>=1.0.0
+pytest>=8.0.0
+pytest-asyncio>=0.24.0

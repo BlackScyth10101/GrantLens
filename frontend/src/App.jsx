@@ -28,10 +28,24 @@ import {
 import { API_BASE } from './apiConfig';
 import AuthPortal from './components/portal/AuthPortal';
 import SubmissionPortal from './components/portal/SubmissionPortal';
+import InstitutionPortal from './components/InstitutionPortal';
 
 function App() {
-  // Navigation / View state: 'landing' | 'auth' | 'portal'
-  const [currentView, setCurrentView] = useState('landing');
+  // Navigation / View state: 'landing' | 'auth' | 'portal' | 'institution'
+  const [currentView, setCurrentView] = useState(() =>
+    typeof window !== 'undefined' && window.location.pathname === '/institution'
+      ? 'institution'
+      : 'landing'
+  );
+
+  const navigateTo = (view) => {
+    setCurrentView(view);
+    if (typeof window === 'undefined') return;
+    const targetPath = view === 'institution' ? '/institution' : '/';
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, '', targetPath);
+    }
+  };
   
   // Authenticated user state
   const [currentUser, setCurrentUser] = useState(() => {
@@ -81,6 +95,13 @@ function App() {
   useEffect(() => {
     checkBackend();
 
+    const handlePopState = () => {
+      setCurrentView(
+        window.location.pathname === '/institution' ? 'institution' : 'landing'
+      );
+    };
+    window.addEventListener('popstate', handlePopState);
+
     const validateSession = async () => {
       const token = localStorage.getItem('grantlens_token');
       if (!token) return;
@@ -103,12 +124,19 @@ function App() {
       }
     };
     validateSession();
+
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, []);
+
+  const [postAuthView, setPostAuthView] = useState('portal');
 
   const handleAuthSuccess = (user, token) => {
     setCurrentUser(user);
     setAuthToken(token);
-    setCurrentView('portal');
+    navigateTo(postAuthView);
+    setPostAuthView('portal');
   };
 
   const handleSignOut = () => {
@@ -116,14 +144,15 @@ function App() {
     localStorage.removeItem('grantlens_user');
     setCurrentUser(null);
     setAuthToken(null);
-    setCurrentView('landing');
+    navigateTo('landing');
   };
 
   const handleEnterWorkspace = () => {
     if (currentUser && authToken) {
-      setCurrentView('portal');
+      navigateTo('portal');
     } else {
-      setCurrentView('auth');
+      setPostAuthView('portal');
+      navigateTo('auth');
     }
   };
 
@@ -150,7 +179,7 @@ function App() {
           
           {/* Brand Logo */}
           <button 
-            onClick={() => setCurrentView('landing')}
+            onClick={() => navigateTo('landing')}
             className="flex items-center gap-2.5 text-left cursor-pointer bg-transparent border-0"
           >
             <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-600 to-brand-500 flex items-center justify-center shadow-md shadow-brand-500/20">
@@ -164,7 +193,7 @@ function App() {
           {/* Simple Navigation Anchor Links */}
           <div className="hidden md:flex items-center gap-6 text-sm text-slate-300">
             <button 
-              onClick={() => setCurrentView('landing')} 
+              onClick={() => navigateTo('landing')} 
               className={`hover:text-white transition-colors cursor-pointer ${currentView === 'landing' ? 'text-white font-semibold' : ''}`}
             >
               Overview
@@ -174,6 +203,12 @@ function App() {
               className={`hover:text-white transition-colors cursor-pointer ${currentView === 'portal' ? 'text-white font-semibold' : ''}`}
             >
               Audit Workspace
+            </button>
+            <button 
+              onClick={() => navigateTo('institution')} 
+              className={`hover:text-white transition-colors cursor-pointer ${currentView === 'institution' ? 'text-brand-400 font-semibold' : ''}`}
+            >
+              Institution OSP
             </button>
           </div>
 
@@ -196,7 +231,7 @@ function App() {
             {currentUser ? (
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setCurrentView('portal')}
+                  onClick={() => navigateTo('portal')}
                   className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-navy-800 hover:bg-navy-750 text-white text-xs sm:text-sm font-semibold transition-all border border-navy-700 cursor-pointer"
                 >
                   <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
@@ -208,7 +243,7 @@ function App() {
               </div>
             ) : (
               <button
-                onClick={() => setCurrentView(currentView === 'auth' ? 'landing' : 'auth')}
+                onClick={() => navigateTo(currentView === 'auth' ? 'landing' : 'auth')}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-slate-950 text-xs sm:text-sm font-bold transition-all shadow-md shadow-brand-500/20 cursor-pointer"
               >
                 <Sparkles className="w-3.5 h-3.5" />
@@ -226,7 +261,7 @@ function App() {
       {currentView === 'auth' && (
         <AuthPortal 
           onAuthSuccess={handleAuthSuccess} 
-          onCancel={() => setCurrentView('landing')} 
+          onCancel={() => navigateTo('landing')} 
         />
       )}
 
@@ -235,6 +270,18 @@ function App() {
           user={currentUser} 
           token={authToken} 
           onSignOut={handleSignOut} 
+        />
+      )}
+
+      {currentView === 'institution' && (
+        <InstitutionPortal
+          user={currentUser}
+          token={authToken}
+          onSignIn={() => {
+            setPostAuthView('institution');
+            navigateTo('auth');
+          }}
+          onBackToWorkspace={() => navigateTo(currentUser ? 'portal' : 'landing')}
         />
       )}
 

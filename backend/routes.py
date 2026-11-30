@@ -86,7 +86,10 @@ from models import (
     FindingCategory,
     FindingSeverity,
     GrantSubmission,
+    Institution,
+    SubmissionStatus,
     User,
+    UserRole,
 )
 
 # Initialize API router under the `/api/v1` namespace
@@ -122,11 +125,36 @@ async def register_researcher(
             detail="A researcher with this institutional email is already registered",
         )
 
+    resolved_institution_id = None
+    resolved_institution_name = payload.institution
+    if payload.institution_id is not None:
+        inst_result = await db.execute(
+            select(Institution).where(Institution.id == payload.institution_id)
+        )
+        institution_obj = inst_result.scalar_one_or_none()
+        if not institution_obj:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Specified institution_id does not exist.",
+            )
+        resolved_institution_id = institution_obj.id
+        resolved_institution_name = institution_obj.name
+    elif "@" in payload.email:
+        email_domain = payload.email.split("@")[-1].strip().lower()
+        inst_result = await db.execute(
+            select(Institution).where(Institution.domain == email_domain)
+        )
+        institution_obj = inst_result.scalar_one_or_none()
+        if institution_obj:
+            resolved_institution_id = institution_obj.id
+
     user = User(
         email=payload.email,
         hashed_password=get_password_hash(payload.password),
         full_name=payload.full_name,
-        institution=payload.institution,
+        institution=resolved_institution_name,
+        institution_id=resolved_institution_id,
+        role=UserRole.RESEARCHER.value,
         department=payload.department,
     )
     db.add(user)
@@ -154,8 +182,13 @@ async def login_researcher(
             detail="Invalid institutional credentials provided",
         )
 
-    # JWT payload containing identity and role
-    token_data = {"sub": str(user.id), "email": user.email, "role": "researcher"}
+    # JWT payload containing identity, RBAC role, and tenant institution_id
+    token_data = {
+        "sub": str(user.id),
+        "email": user.email,
+        "role": user.role,
+        "institution_id": str(user.institution_id) if user.institution_id else None,
+    }
     return TokenResponse(
         access_token=create_access_token(token_data),
         refresh_token=create_refresh_token(token_data),
@@ -233,13 +266,19 @@ async def upload_and_ingest_grant(
     with open(proposal_path, "wb") as f:
         f.write(proposal_bytes)
 
-    # Create root GrantSubmission record
+    # Create root GrantSubmission record in DRAFT lifecycle state
     submission = GrantSubmission(
         id=sub_uuid,
         user_id=current_user.id,
+        institution_id=current_user.institution_id,
         title=title,
         funding_agency=funding_agency,
-        status="AUDITED",
+        solicitation_id=funding_agency,
+        status=SubmissionStatus.DRAFT.value,
+        section_texts={
+            sec: proposal_ingest.extracted_text_by_page.get(1, "")
+            for sec in (proposal_ingest.sections_detected or [])
+        },
     )
     db.add(submission)
 
