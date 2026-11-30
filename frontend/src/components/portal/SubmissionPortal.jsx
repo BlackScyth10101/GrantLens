@@ -619,7 +619,7 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
                     submissionId={auditResult.submission_id}
                     token={token}
                     aiReview={aiReview}
-                    onRefresh={handleRunAiAudit}
+                    onReviewUpdate={setAiReview}
                   />
 
                   <div className="flex justify-end">

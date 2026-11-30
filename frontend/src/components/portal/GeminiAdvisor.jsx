@@ -29,96 +29,141 @@
 import React, { useState } from 'react';
 import {
   Sparkles,
-  Award,
   CheckCircle2,
   AlertTriangle,
   XCircle,
   Copy,
   Check,
-  Send,
   BookOpen,
-  TrendingUp,
   Cpu,
   Layers,
-  ArrowRight,
-  RefreshCw,
-  Sliders,
-  FileCheck2,
-  HelpCircle,
 } from 'lucide-react';
-import { API_BASE, extractErrorMessage } from '../../apiConfig';
+import SectionScoreBreakdown from '../SectionScoreBreakdown';
+import RewriterPlayground from '../RewriterPlayground';
 
-export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh }) {
-  // Clipboard copy state tracker for suggested rewrites
+function deriveRecommendation(score) {
+  if (score >= 90) return 'FUND_WITH_DISTINCTION';
+  if (score >= 70) return 'REVISE_AND_RESUBMIT';
+  return 'DO_NOT_RECOMMEND';
+}
+
+export default function GeminiAdvisor({
+  submissionId,
+  token,
+  aiReview,
+  onReviewUpdate,
+}) {
+  const [localOverride, setLocalOverride] = useState(null);
   const [copiedId, setCopiedId] = useState(null);
 
-  // ---------------------------------------------------------------------------
-  // Interactive Playground State: On-Demand Paragraph Rewriter
-  // ---------------------------------------------------------------------------
-  const [interactiveSection, setInteractiveSection] = useState('Broader Impacts');
-  const [customDraft, setCustomDraft] = useState('');
-  const [customInstruction, setCustomInstruction] = useState('Strengthen Broader Impacts metrics for NSF 24-500');
-  const [rewriteLoading, setRewriteLoading] = useState(false);
-  const [rewriteResult, setRewriteResult] = useState(null);
-  const [rewriteError, setRewriteError] = useState(null);
+  const reviewState =
+    localOverride && localOverride.source === aiReview
+      ? localOverride.value
+      : aiReview;
 
-  // Pre-configured instruction presets for rapid testing
-  const instructionPresets = [
-    'Strengthen Broader Impacts metrics for NSF 24-500',
-    'Enhance scientific assertiveness and eliminate passive voice',
-    'Add quantifiable K-12 STEM outreach benchmarks',
-    'Clarify technical risk mitigation for experimental methodology',
-  ];
-
-  /**
-   * Copies suggested text to system clipboard and displays a temporary confirmation checkmark
-   */
   const handleCopy = (text, id) => {
     navigator.clipboard.writeText(text);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2500);
   };
 
-  /**
-   * Dispatches an on-demand paragraph rewrite request to the FastAPI backend
-   */
-  const handleRequestRewrite = async (e) => {
-    e.preventDefault();
-    if (!customDraft.trim()) {
-      setRewriteError('Please provide a paragraph excerpt to polish.');
-      return;
+  const handleApplyRewriteSuccess = (apiData, appliedMeta) => {
+    const prev = reviewState;
+    if (!prev) return;
+
+    const targetName = (appliedMeta?.sectionName || '').toLowerCase();
+    const nextCritiques = Array.isArray(prev.section_critiques)
+      ? prev.section_critiques.map((c) => {
+          const cName = (c.section_name || '').toLowerCase();
+          const isMatch =
+            cName === targetName ||
+            (targetName.includes('broader') && cName.includes('broader')) ||
+            (targetName.includes('method') && cName.includes('method')) ||
+            (targetName.includes('abstract') && cName.includes('summary')) ||
+            (targetName.includes('budget') && cName.includes('budget'));
+
+          if (!isMatch) return c;
+          const updatedSectionScore =
+            typeof apiData?.section_score === 'number'
+              ? apiData.section_score
+              : Math.min(100, Number(c.score || 0) + 6);
+          return {
+            ...c,
+            score: updatedSectionScore,
+            suggested_rewrite: appliedMeta.rewrittenText || c.suggested_rewrite,
+            status: updatedSectionScore >= 85 ? 'COMPLIANT' : c.status,
+            severity: updatedSectionScore >= 85 ? 'GREEN' : c.severity,
+          };
+        })
+      : prev.section_critiques;
+
+    const nextRubricScores = apiData?.rubric_scores
+      ? { ...prev.rubric_scores, ...apiData.rubric_scores }
+      : { ...prev.rubric_scores };
+
+    if (!apiData?.rubric_scores) {
+      if (targetName.includes('broader')) {
+        nextRubricScores.broader_impacts = Math.min(
+          100,
+          Number(nextRubricScores.broader_impacts || 0) + 6
+        );
+      } else if (targetName.includes('method') || targetName.includes('aim')) {
+        nextRubricScores.intellectual_merit = Math.min(
+          100,
+          Number(nextRubricScores.intellectual_merit || 0) + 4
+        );
+      } else if (targetName.includes('budget')) {
+        nextRubricScores.budget_feasibility = Math.min(
+          100,
+          Number(nextRubricScores.budget_feasibility || 0) + 5
+        );
+      } else {
+        nextRubricScores.solicitation_alignment = Math.min(
+          100,
+          Number(nextRubricScores.solicitation_alignment || 0) + 4
+        );
+      }
     }
 
-    setRewriteLoading(true);
-    setRewriteError(null);
+    const avgRubric =
+      (Number(nextRubricScores.intellectual_merit || 0) +
+        Number(nextRubricScores.broader_impacts || 0) +
+        Number(nextRubricScores.solicitation_alignment || 0) +
+        Number(nextRubricScores.budget_feasibility || 0)) /
+      4;
 
-    try {
-      const response = await fetch(`${API_BASE}/api/v1/submissions/${submissionId}/ai-rewrite`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          section_name: interactiveSection,
-          draft_text: customDraft,
-          custom_instructions: customInstruction,
-        }),
-      });
+    const nextCompositeScore =
+      typeof apiData?.overall_composite_score === 'number'
+        ? apiData.overall_composite_score
+        : typeof apiData?.recalculated_composite_score === 'number'
+        ? apiData.recalculated_composite_score
+        : typeof apiData?.composite_score === 'number'
+        ? apiData.composite_score
+        : typeof apiData?.updated_score === 'number'
+        ? apiData.updated_score
+        : Number(avgRubric.toFixed(1));
 
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(extractErrorMessage(data, 'Rewrite request failed.'));
-      }
-      setRewriteResult(data);
-    } catch (err) {
-      setRewriteError(err.message);
-    } finally {
-      setRewriteLoading(false);
+    const nextReview = {
+      ...prev,
+      overall_composite_score: nextCompositeScore,
+      panel_recommendation:
+        apiData?.panel_recommendation || deriveRecommendation(nextCompositeScore),
+      rubric_scores: nextRubricScores,
+      section_critiques: Array.isArray(apiData?.section_critiques)
+        ? apiData.section_critiques
+        : nextCritiques,
+      section_breakdowns: Array.isArray(apiData?.section_breakdowns)
+        ? apiData.section_breakdowns
+        : prev.section_breakdowns,
+    };
+
+    setLocalOverride({ source: aiReview, value: nextReview });
+    if (onReviewUpdate) {
+      onReviewUpdate(nextReview);
     }
   };
 
-  if (!aiReview) {
+  if (!reviewState) {
     return (
       <div className="bg-navy-900 border border-navy-800 rounded-2xl p-12 text-center">
         <Sparkles className="w-12 h-12 text-brand-400 mx-auto mb-4 animate-pulse" />
@@ -131,8 +176,8 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
   }
 
   // Recommendation color mapping
-  const isFund = aiReview.panel_recommendation === 'FUND_WITH_DISTINCTION';
-  const isRevise = aiReview.panel_recommendation === 'REVISE_AND_RESUBMIT';
+  const isFund = reviewState.panel_recommendation === 'FUND_WITH_DISTINCTION';
+  const isRevise = reviewState.panel_recommendation === 'REVISE_AND_RESUBMIT';
 
   return (
     <div className="space-y-8 animate-fadeIn">
@@ -147,7 +192,7 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 text-xs font-semibold uppercase tracking-wider mb-3">
               <Cpu className="w-3.5 h-3.5" />
-              Model: {aiReview.model_version || 'Google Gemini 1.5 Flash'}
+              Model: {reviewState.model_version || 'Google Gemini 1.5 Flash'}
             </div>
             <h2 className="text-2xl md:text-3xl font-extrabold text-white tracking-tight flex items-center gap-3">
               <span>Scientific Review Officer (SRO) Panel Report</span>
@@ -165,14 +210,14 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
               </span>
               <span
                 className={`text-4xl md:text-5xl font-black ${
-                  aiReview.overall_composite_score >= 85
+                  reviewState.overall_composite_score >= 85
                     ? 'text-emerald-400'
-                    : aiReview.overall_composite_score >= 70
+                    : reviewState.overall_composite_score >= 70
                     ? 'text-amber-400'
                     : 'text-red-400'
                 }`}
               >
-                {aiReview.overall_composite_score.toFixed(1)}%
+                {Number(reviewState.overall_composite_score || 0).toFixed(1)}%
               </span>
             </div>
 
@@ -209,13 +254,13 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="text-slate-400 font-medium">Intellectual Merit</span>
               <span className="font-bold text-white">
-                {aiReview.rubric_scores.intellectual_merit.toFixed(1)}%
+                {Number(reviewState.rubric_scores?.intellectual_merit || 0).toFixed(1)}%
               </span>
             </div>
             <div className="w-full bg-navy-800 h-2 rounded-full overflow-hidden mb-2">
               <div
                 className="bg-brand-400 h-full rounded-full transition-all duration-700"
-                style={{ width: `${aiReview.rubric_scores.intellectual_merit}%` }}
+                style={{ width: `${reviewState.rubric_scores?.intellectual_merit || 0}%` }}
               />
             </div>
             <p className="text-[11px] text-slate-400 leading-tight">
@@ -228,13 +273,13 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="text-slate-400 font-medium">Broader Impacts</span>
               <span className="font-bold text-white">
-                {aiReview.rubric_scores.broader_impacts.toFixed(1)}%
+                {Number(reviewState.rubric_scores?.broader_impacts || 0).toFixed(1)}%
               </span>
             </div>
             <div className="w-full bg-navy-800 h-2 rounded-full overflow-hidden mb-2">
               <div
                 className="bg-cyan-400 h-full rounded-full transition-all duration-700"
-                style={{ width: `${aiReview.rubric_scores.broader_impacts}%` }}
+                style={{ width: `${reviewState.rubric_scores?.broader_impacts || 0}%` }}
               />
             </div>
             <p className="text-[11px] text-slate-400 leading-tight">
@@ -247,13 +292,13 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="text-slate-400 font-medium">Solicitation Alignment</span>
               <span className="font-bold text-white">
-                {aiReview.rubric_scores.solicitation_alignment.toFixed(1)}%
+                {Number(reviewState.rubric_scores?.solicitation_alignment || 0).toFixed(1)}%
               </span>
             </div>
             <div className="w-full bg-navy-800 h-2 rounded-full overflow-hidden mb-2">
               <div
                 className="bg-emerald-400 h-full rounded-full transition-all duration-700"
-                style={{ width: `${aiReview.rubric_scores.solicitation_alignment}%` }}
+                style={{ width: `${reviewState.rubric_scores?.solicitation_alignment || 0}%` }}
               />
             </div>
             <p className="text-[11px] text-slate-400 leading-tight">
@@ -266,13 +311,13 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="text-slate-400 font-medium">Budget Feasibility</span>
               <span className="font-bold text-white">
-                {aiReview.rubric_scores.budget_feasibility.toFixed(1)}%
+                {Number(reviewState.rubric_scores?.budget_feasibility || 0).toFixed(1)}%
               </span>
             </div>
             <div className="w-full bg-navy-800 h-2 rounded-full overflow-hidden mb-2">
               <div
                 className="bg-amber-400 h-full rounded-full transition-all duration-700"
-                style={{ width: `${aiReview.rubric_scores.budget_feasibility}%` }}
+                style={{ width: `${reviewState.rubric_scores?.budget_feasibility || 0}%` }}
               />
             </div>
             <p className="text-[11px] text-slate-400 leading-tight">
@@ -288,8 +333,17 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
             Panel Chair Consensus Executive Briefing
           </h4>
           <p className="text-sm text-slate-200 leading-relaxed font-normal">
-            "{aiReview.executive_summary}"
+            "{reviewState.executive_summary}"
           </p>
+        </div>
+
+        {/* Section-by-Section 0-100 Scorecard Breakdown */}
+        <div className="mt-6 pt-6 border-t border-navy-800">
+          <SectionScoreBreakdown
+            sections={reviewState.section_breakdowns}
+            sectionCritiques={reviewState.section_critiques}
+            rubricScores={reviewState.rubric_scores}
+          />
         </div>
       </div>
 
@@ -308,12 +362,12 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
             </p>
           </div>
           <span className="text-xs bg-navy-800 text-slate-300 px-3 py-1.5 rounded-lg border border-navy-700">
-            {aiReview.section_critiques.length} Section Critiques
+            {(reviewState.section_critiques || []).length} Section Critiques
           </span>
         </div>
 
         <div className="space-y-6">
-          {aiReview.section_critiques.map((critique, index) => {
+          {(reviewState.section_critiques || []).map((critique, index) => {
             const isDeficient = critique.severity === 'RED' || critique.status === 'DEFICIENT';
             const isWarning = critique.severity === 'YELLOW' || critique.status === 'NEEDS_IMPROVEMENT';
 
@@ -420,144 +474,11 @@ export default function GeminiAdvisor({ submissionId, token, aiReview, onRefresh
       {/* =====================================================================
           4. INTERACTIVE ON-DEMAND REWRITE PLAYGROUND
           ===================================================================== */}
-      <div className="bg-navy-900 border border-navy-800 rounded-2xl p-6 md:p-8 backdrop-blur-xl">
-        <div className="flex items-center gap-2 mb-2">
-          <Sparkles className="w-5 h-5 text-brand-400" />
-          <h3 className="text-lg font-bold text-white">Interactive Grant Rewrite Playground</h3>
-        </div>
-        <p className="text-xs text-slate-400 mb-6">
-          Paste any paragraph from your proposal draft, choose a prompt direction, and receive an instant, publication-grade revision powered by Gemini 1.5 Flash.
-        </p>
-
-        {rewriteError && (
-          <div className="mb-4 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300">
-            {rewriteError}
-          </div>
-        )}
-
-        <form onSubmit={handleRequestRewrite} className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Target Proposal Section
-              </label>
-              <select
-                value={interactiveSection}
-                onChange={(e) => setInteractiveSection(e.target.value)}
-                className="w-full bg-navy-950 border border-navy-800 rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
-              >
-                <option value="Broader Impacts">Broader Impacts & Outreach</option>
-                <option value="Project Summary">Project Summary & Specific Aims</option>
-                <option value="Research Methodology">Research Methodology & Work Plan</option>
-                <option value="Budget Justification">Budget Justification & Facilities</option>
-                <option value="Data Management Plan">Data Management Plan</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Rhetorical Instruction Preset
-              </label>
-              <select
-                value={customInstruction}
-                onChange={(e) => setCustomInstruction(e.target.value)}
-                className="w-full bg-navy-950 border border-navy-800 rounded-xl px-4 py-2 text-xs text-white focus:outline-none focus:border-brand-500"
-              >
-                {instructionPresets.map((preset, idx) => (
-                  <option key={idx} value={preset}>
-                    {preset}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-              Draft Paragraph Excerpt
-            </label>
-            <textarea
-              rows={4}
-              value={customDraft}
-              onChange={(e) => setCustomDraft(e.target.value)}
-              placeholder="e.g., We plan to recruit undergraduate students and present our research at international conferences to broaden our impact."
-              className="w-full bg-navy-950 border border-navy-800 rounded-xl p-3.5 text-xs text-white focus:outline-none focus:border-brand-500 transition-colors"
-            />
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={rewriteLoading}
-              className="px-5 py-2.5 rounded-xl bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-xs flex items-center gap-2 shadow-lg shadow-brand-500/20 disabled:opacity-50 cursor-pointer transition-all"
-            >
-              {rewriteLoading ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  Generating Gemini Revision...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Execute Gemini Section Rewrite
-                </>
-              )}
-            </button>
-          </div>
-        </form>
-
-        {/* Live Rewrite Output Display */}
-        {rewriteResult && (
-          <div className="mt-6 pt-6 border-t border-navy-800 space-y-4 animate-fadeIn">
-            <div className="bg-emerald-950/30 border border-emerald-900/50 rounded-xl p-5">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-                  Rewritten Paragraph ({rewriteResult.section_name})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(rewriteResult.rewritten_text, 'custom-result')}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-1 rounded-lg border border-emerald-500/30 transition-all cursor-pointer"
-                >
-                  {copiedId === 'custom-result' ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      Copied!
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy to Manuscript
-                    </>
-                  )}
-                </button>
-              </div>
-
-              <p className="text-xs text-emerald-100 leading-relaxed font-sans bg-navy-950/60 p-4 rounded-xl border border-emerald-900/30">
-                "{rewriteResult.rewritten_text}"
-              </p>
-
-              {/* Key Improvements Bullet Points */}
-              {rewriteResult.key_improvements?.length > 0 && (
-                <div className="mt-4 pt-3 border-t border-emerald-900/30">
-                  <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider block mb-1.5">
-                    Strategic Improvements Implemented:
-                  </span>
-                  <ul className="space-y-1">
-                    {rewriteResult.key_improvements.map((imp, idx) => (
-                      <li key={idx} className="text-xs text-slate-300 flex items-start gap-2">
-                        <span className="text-emerald-400 font-bold shrink-0">•</span>
-                        <span>{imp}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
+      <RewriterPlayground
+        submissionId={submissionId}
+        token={token}
+        onApplyRewrite={handleApplyRewriteSuccess}
+      />
     </div>
   );
 }

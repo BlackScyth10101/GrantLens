@@ -16,7 +16,7 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 from typing import Any, List, Optional
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 # ==============================================================================
@@ -56,6 +56,10 @@ class UserRegisterRequest(BaseModel):
         max_length=255,
         description="Academic department or faculty division"
     )
+    institution_id: Optional[uuid.UUID] = Field(
+        None,
+        description="Optional UUID of an existing registered Institution tenant"
+    )
 
 
 class UserLoginRequest(BaseModel):
@@ -71,15 +75,16 @@ class UserResponse(BaseModel):
     Public researcher profile returned upon login or /auth/me session probe.
     (Hashed passwords are never leaked in API responses).
     """
+    model_config = ConfigDict(from_attributes=True)
+
     id: uuid.UUID
     email: str
     full_name: str
     institution: str
-    department: Optional[str]
+    institution_id: Optional[uuid.UUID] = None
+    role: str = "RESEARCHER"
+    department: Optional[str] = None
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 class TokenResponse(BaseModel):

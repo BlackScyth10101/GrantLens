@@ -1,7 +1,7 @@
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Callable, Optional
 import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
@@ -9,7 +9,7 @@ from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
-from models import User
+from models import User, UserRole
 
 SECRET_KEY = os.getenv("JWT_SECRET_KEY", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 ALGORITHM = os.getenv("JWT_ALGORITHM", "HS256")
@@ -75,3 +75,33 @@ async def get_current_user(
     if user is None:
         raise credentials_exception
     return user
+
+
+def require_role(*allowed_roles: str | UserRole) -> Callable[..., User]:
+    """
+    FastAPI RBAC dependency factory enforcing one or more allowed roles.
+    Raises HTTP 403 Forbidden if the authenticated user's role is not permitted.
+    """
+    if not allowed_roles:
+        raise ValueError("require_role requires at least one allowed role.")
+
+    normalized_allowed = frozenset(
+        r.value if isinstance(r, UserRole) else str(r).strip().upper()
+        for r in allowed_roles
+    )
+
+    async def _role_dependency(
+        current_user: User = Depends(get_current_user),
+    ) -> User:
+        user_role = (current_user.role or "").strip().upper()
+        if user_role not in normalized_allowed:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    f"Access denied: role '{user_role or 'UNKNOWN'}' does not have "
+                    f"permission for this resource (requires {', '.join(sorted(normalized_allowed))})."
+                ),
+            )
+        return current_user
+
+    return _role_dependency

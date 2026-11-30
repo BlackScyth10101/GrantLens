@@ -23,6 +23,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from database import init_db
 from routes import router as api_v1_router, platform_telemetry
+from routers.week5_institution_and_rewrites import router as week5_router
 
 
 @asynccontextmanager
@@ -43,7 +44,7 @@ app = FastAPI(
         "Automated Pre-Flight Grant Audit Engine combining PyMuPDF formatting verification "
         "and Google Gemini 1.5 Flash narrative peer-review analysis for academic researchers."
     ),
-    version="3.0.0",
+    version="5.0.0",
     lifespan=lifespan,
 )
 
@@ -70,6 +71,9 @@ app.add_middleware(
 
 # Mount primary `/api/v1` router containing auth, ingestion, and Gemini AI routes
 app.include_router(api_v1_router)
+
+# Mount Week 5 Multi-Tenant Institution, OSP Workflow & Stateful Rewrite routes
+app.include_router(week5_router)
 
 
 # ------------------------------------------------------------------------------
