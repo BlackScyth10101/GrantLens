@@ -14,12 +14,24 @@ import {
 } from 'lucide-react';
 import { API_BASE, extractErrorMessage } from '../../apiConfig';
 
-export default function AuthPortal({ onAuthSuccess, onCancel }) {
-  const [isLogin, setIsLogin] = useState(true);
+export default function AuthPortal({
+  onAuthSuccess,
+  onCancel,
+  initialMode = 'login',
+  roleHint = null,
+}) {
+  const [isLogin, setIsLogin] = useState(initialMode !== 'register');
   const [loading, setLoading] = useState(false);
   const [errorMessage, setErrorMessage] = useState(null);
   const [successMessage, setSuccessMessage] = useState(null);
   const [showPassword, setShowPassword] = useState(false);
+
+  const roleSubtitle =
+    roleHint === 'RESEARCHER'
+      ? 'Researcher Workspace Sign-In'
+      : roleHint === 'INSTITUTION_ADMIN'
+      ? 'University OSP Officer Sign-In'
+      : 'Institutional Pre-Submission Audit Clearance';
 
   const [formData, setFormData] = useState({
     email: '',
@@ -106,8 +118,8 @@ export default function AuthPortal({ onAuthSuccess, onCancel }) {
           <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-brand-600 to-brand-400 flex items-center justify-center shadow-lg shadow-brand-500/20 mb-3">
             <ShieldCheck className="w-7 h-7 text-white" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Researcher Portal</h1>
-          <p className="text-xs text-slate-400 mt-1">Institutional Pre-Submission Audit Clearance</p>
+          <h1 className="text-2xl font-bold tracking-tight text-white">GrantLens Sign In</h1>
+          <p className="text-xs text-slate-400 mt-1">{roleSubtitle}</p>
         </div>
 
         {/* Tab switch */}

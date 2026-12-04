@@ -72,6 +72,9 @@ from auth import (
 from database import get_db
 from ingestion_service import DocumentIngestionService
 from gemini_service import GeminiAuditService
+from services.chroma_service import chroma_rag_service
+from services.context_rewriter import ContextPreservingRewriter
+from services.section_rubric_scorer import ProposalSectionParser, SectionRubricScorer
 
 # Database ORM Models
 from models import (
@@ -504,13 +507,117 @@ async def trigger_gemini_ai_audit(
     if solicitation_doc and os.path.exists(solicitation_doc.file_path):
         solicitation_text = gemini_service.extract_clean_text_from_pdf(solicitation_doc.file_path)
 
-    # 5. Invoke Gemini evaluation service
-    ai_data = await gemini_service.evaluate_grant_proposal(
-        solicitation_text=solicitation_text,
-        proposal_text=proposal_text,
-        proposal_title=submission.title,
-        funding_agency=submission.funding_agency,
-    )
+    # 5. Invoke Gemini evaluation service (live Gemini if configured, else document-driven Rubric Scorer)
+    if gemini_service.client is not None:
+        ai_data = await gemini_service.evaluate_grant_proposal(
+            solicitation_text=solicitation_text,
+            proposal_text=proposal_text,
+            proposal_title=submission.title,
+            funding_agency=submission.funding_agency,
+        )
+        model_used = gemini_service.model_name
+    else:
+        parsed_sections = ProposalSectionParser.parse(proposal_text)
+        scorer = SectionRubricScorer(chroma_collection=chroma_rag_service.rules_collection)
+        rubric_report = await scorer.score_sections(
+            sections=parsed_sections,
+            proposal_title=submission.title,
+            funding_agency=submission.funding_agency,
+            solicitation_id=submission.solicitation_id or submission.funding_agency,
+        )
+        rewriter = ContextPreservingRewriter()
+        sec_map = {s.section_name: s for s in rubric_report.sections}
+
+        im_score = round(
+            (
+                sec_map["Specific Aims"].score
+                + sec_map["Research Methodology"].score
+            )
+            / 2.0,
+            2,
+        )
+        bi_score = sec_map["Broader Impacts"].score
+        sa_score = sec_map["Abstract"].score
+        bf_score = sec_map["Budget Justification"].score
+        overall_score = rubric_report.overall_score
+
+        if overall_score >= 90.0:
+            panel_verdict = AIPanelRecommendation.FUND_WITH_DISTINCTION.value
+        elif overall_score >= 70.0:
+            panel_verdict = AIPanelRecommendation.REVISE_AND_RESUBMIT.value
+        else:
+            panel_verdict = AIPanelRecommendation.DO_NOT_RECOMMEND.value
+
+        critiques: list[dict[str, Any]] = []
+        weak_sections: list[str] = []
+        for sec in rubric_report.sections:
+            raw_excerpt = (parsed_sections.get(sec.section_name) or "").strip()
+            if sec.score < 70.0:
+                weak_sections.append(f"{sec.section_name} ({sec.score:.1f}/100)")
+
+            if raw_excerpt:
+                rw_res = await rewriter.rewrite(
+                    original_text=raw_excerpt,
+                    weakness_context="; ".join(sec.weaknesses)
+                    or f"Strengthen {sec.section_name} specificity and metrics.",
+                    target_trim_pct=-10.0,
+                    lock_citations=True,
+                )
+                suggested = rw_res.rewritten_text
+            else:
+                suggested = sec.recommended_action
+
+            critiques.append(
+                {
+                    "section_name": sec.section_name,
+                    "status": (
+                        "COMPLIANT"
+                        if sec.score >= 85.0
+                        else ("DEFICIENT" if sec.score < 60.0 else "NEEDS_IMPROVEMENT")
+                    ),
+                    "severity": (
+                        "GREEN"
+                        if sec.score >= 85.0
+                        else ("RED" if sec.score < 60.0 else "YELLOW")
+                    ),
+                    "score": sec.score,
+                    "identified_weakness": (
+                        "; ".join(sec.weaknesses)
+                        if sec.weaknesses
+                        else "Section meets rubric baseline."
+                    ),
+                    "original_excerpt": (
+                        raw_excerpt[:400]
+                        if raw_excerpt
+                        else f"[Section '{sec.section_name}' missing or empty in submitted manuscript]"
+                    ),
+                    "suggested_rewrite": suggested,
+                    "remediation_rationale": sec.recommended_action,
+                }
+            )
+
+        weak_summary = (
+            f" Critical deficiencies flagged in: {', '.join(weak_sections)}."
+            if weak_sections
+            else " All canonical sections meet baseline completeness criteria."
+        )
+        ai_data = {
+            "overall_composite_score": overall_score,
+            "panel_recommendation": panel_verdict,
+            "rubric_scores": {
+                "intellectual_merit": im_score,
+                "broader_impacts": bi_score,
+                "solicitation_alignment": sa_score,
+                "budget_feasibility": bf_score,
+            },
+            "executive_summary": (
+                f"Document-grounded SRO evaluation of '{submission.title}' against "
+                f"{submission.funding_agency} yielded a composite score of {overall_score:.1f}/100 "
+                f"({rubric_report.overall_band.value}).{weak_summary}"
+            ),
+            "section_critiques": critiques,
+        }
+        model_used = rubric_report.model_used
 
     # Extract rubric sub-scores
     r_scores = ai_data.get("rubric_scores", {})
@@ -523,7 +630,7 @@ async def trigger_gemini_ai_audit(
     # 6. Persist AIReview record into PostgreSQL
     ai_review_record = AIReview(
         submission_id=submission.id,
-        model_version=gemini_service.model_name,
+        model_version=model_used,
         intellectual_merit_score=im_score,
         broader_impacts_score=bi_score,
         solicitation_alignment_score=sa_score,
@@ -631,19 +738,53 @@ async def request_paragraph_rewrite(
             detail="Submission not found or unauthorized.",
         )
 
-    rewrite_data = await gemini_service.rewrite_section(
-        section_name=payload.section_name,
-        draft_text=payload.draft_text,
-        target_guideline=payload.target_guideline or submission.funding_agency,
-        custom_instructions=payload.custom_instructions or "Strengthen academic rigor",
+    if gemini_service.client is not None:
+        rewrite_data = await gemini_service.rewrite_section(
+            section_name=payload.section_name,
+            draft_text=payload.draft_text,
+            target_guideline=payload.target_guideline or submission.funding_agency,
+            custom_instructions=payload.custom_instructions or "Strengthen academic rigor",
+        )
+        return AIRewriteResponse(
+            section_name=rewrite_data.get("section_name", payload.section_name),
+            original_text=payload.draft_text,
+            rewritten_text=rewrite_data.get("rewritten_text", ""),
+            key_improvements=rewrite_data.get("key_improvements", []),
+            model_used=rewrite_data.get("model_used", gemini_service.model_name),
+        )
+
+    rewriter = ContextPreservingRewriter()
+    rw_result = await rewriter.rewrite(
+        original_text=payload.draft_text,
+        weakness_context=payload.custom_instructions
+        or f"Strengthen {payload.section_name} rigor for {submission.funding_agency}",
+        target_trim_pct=float(
+            payload.target_trim_percent
+            if payload.target_trim_percent is not None
+            else -15.0
+        ),
+        lock_citations=bool(payload.lock_citations),
+    )
+
+    improvements = list(rw_result.changes_made)
+    if rw_result.locked_citations:
+        improvements.append(
+            f"Preserved {len(rw_result.locked_citations)} locked inline citation(s): {', '.join(rw_result.locked_citations)}."
+        )
+    if rw_result.locked_metrics:
+        improvements.append(
+            f"Protected quantitative benchmark(s): {', '.join(rw_result.locked_metrics)}."
+        )
+    improvements.append(
+        f"Adjusted length from {rw_result.original_word_count}w to {rw_result.rewritten_word_count}w ({rw_result.actual_change_pct:+.1f}%)."
     )
 
     return AIRewriteResponse(
-        section_name=rewrite_data.get("section_name", payload.section_name),
+        section_name=payload.section_name,
         original_text=payload.draft_text,
-        rewritten_text=rewrite_data.get("rewritten_text", ""),
-        key_improvements=rewrite_data.get("key_improvements", []),
-        model_used=rewrite_data.get("model_used", gemini_service.model_name),
+        rewritten_text=rw_result.rewritten_text,
+        key_improvements=improvements,
+        model_used=rw_result.model_used,
     )
 
 
@@ -662,7 +803,10 @@ async def list_my_submissions(
     """
     query = (
         select(GrantSubmission)
-        .where(GrantSubmission.user_id == current_user.id)
+        .where(
+            GrantSubmission.user_id == current_user.id,
+            GrantSubmission.is_master_template == False,  # noqa: E712
+        )
         .options(
             selectinload(GrantSubmission.audit_reports),
             selectinload(GrantSubmission.documents),

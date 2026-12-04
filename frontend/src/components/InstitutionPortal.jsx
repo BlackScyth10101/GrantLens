@@ -17,12 +17,9 @@ import {
 import { API_BASE, extractErrorMessage } from '../apiConfig';
 
 const ALLOWED_OSP_ROLES = [
+  'institution_admin',
   'osp',
   'osp_admin',
-  'institution_admin',
-  'institution',
-  'sro',
-  'admin',
 ];
 
 const QUEUE_FILTERS = ['All', 'Pending Review', 'Approved', 'Revision Required'];
@@ -108,8 +105,7 @@ function isOspAuthorized(user) {
   const role = String(user.role || '').trim().toLowerCase();
   return (
     ALLOWED_OSP_ROLES.includes(role) ||
-    Boolean(user.is_osp_admin) ||
-    Boolean(user.is_admin)
+    Boolean(user.is_osp_admin)
   );
 }
 
@@ -211,6 +207,7 @@ export default function InstitutionPortal({
   token,
   onSignIn,
   onBackToWorkspace,
+  onOpenCertificate,
   initialCohort,
   initialSubmissions,
 }) {
@@ -430,7 +427,7 @@ export default function InstitutionPortal({
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-navy-800 hover:bg-navy-750 text-slate-200 text-xs font-semibold border border-navy-700 transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
-              Back to Researcher Workspace
+              Return to Overview
             </button>
           )}
         </div>
@@ -635,13 +632,32 @@ export default function InstitutionPortal({
                       </span>
                     </td>
                     <td className="py-4 px-5 align-top text-right">
-                      <button
-                        type="button"
-                        onClick={() => openReviewDrawer(item)}
-                        className="px-3.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-xs transition-all cursor-pointer shadow-sm shadow-brand-500/20"
-                      >
-                        Review
-                      </button>
+                      <div className="inline-flex items-center justify-end gap-2">
+                        {item.status === 'Approved' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenCertificate?.(item.id, {
+                                ...item,
+                                institution_name: cohort.institutionName,
+                                reviewerName:
+                                  user?.full_name ||
+                                  'NSU Office of Sponsored Projects Administrator',
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 font-bold text-xs transition-all cursor-pointer"
+                          >
+                            Certificate
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => openReviewDrawer(item)}
+                          className="px-3.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-xs transition-all cursor-pointer shadow-sm shadow-brand-500/20"
+                        >
+                          Review
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -769,7 +785,26 @@ export default function InstitutionPortal({
             </div>
 
             {/* Action Buttons */}
-            <div className="pt-5 mt-6 border-t border-navy-800 flex flex-col sm:flex-row gap-3">
+            <div className="pt-5 mt-6 border-t border-navy-800 flex flex-col gap-3">
+              {selectedSubmission.status === 'Approved' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenCertificate?.(selectedSubmission.id, {
+                      ...selectedSubmission,
+                      institution_name: cohort.institutionName,
+                      reviewerName:
+                        user?.full_name ||
+                        'NSU Office of Sponsored Projects Administrator',
+                    })
+                  }
+                  className="w-full py-2.5 px-4 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
+                >
+                  <FileCheck2 className="w-4 h-4" />
+                  <span>Preview &amp; Export Compliance Certificate</span>
+                </button>
+              )}
+              <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
                 disabled={actionLoading || !faChecked}
@@ -789,6 +824,7 @@ export default function InstitutionPortal({
                 <AlertTriangle className="w-4 h-4" />
                 <span>Request Revisions</span>
               </button>
+              </div>
             </div>
           </div>
         </div>

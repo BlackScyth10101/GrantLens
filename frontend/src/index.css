@@ -97,3 +97,31 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #F97316;
 }
+
+/* 5. SPLIT-SCREEN AUDITOR SYNCHRONIZED PULSE RINGS: */
+@keyframes auditPulseRing {
+  0% {
+    box-shadow: 0 0 0 0 var(--audit-pulse-color, rgba(249, 115, 22, 0.55));
+  }
+  55% {
+    box-shadow: 0 0 0 8px rgba(249, 115, 22, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(249, 115, 22, 0);
+  }
+}
+
+.audit-pulse-rose {
+  --audit-pulse-color: rgba(244, 63, 94, 0.55);
+  animation: auditPulseRing 1.15s cubic-bezier(0.16, 1, 0.3, 1) 2;
+}
+
+.audit-pulse-amber {
+  --audit-pulse-color: rgba(245, 158, 11, 0.55);
+  animation: auditPulseRing 1.15s cubic-bezier(0.16, 1, 0.3, 1) 2;
+}
+
+.audit-pulse-brand {
+  --audit-pulse-color: rgba(249, 115, 22, 0.55);
+  animation: auditPulseRing 1.15s cubic-bezier(0.16, 1, 0.3, 1) 2;
+}

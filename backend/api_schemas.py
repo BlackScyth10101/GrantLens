@@ -13,10 +13,10 @@ boundary validation, and OpenAPI Swagger documentation generation.
 """
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
-from typing import Any, List, Optional
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from typing import Any, List, Literal, Optional
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
 
 
 # ==============================================================================
@@ -212,6 +212,20 @@ class AIRewriteRequest(BaseModel):
         "Make it more compelling and quantitatively rigorous for the panel",
         description="Specific guidance for the LLM"
     )
+    target_trim_percent: Optional[float] = Field(
+        default=-15.0,
+        ge=-45.0,
+        le=25.0,
+        description="Desired word-count delta percentage (e.g. -15.0)"
+    )
+    lock_citations: bool = Field(
+        default=True,
+        description="Preserve inline citations and metrics verbatim"
+    )
+    locked_citations: List[str] = Field(
+        default_factory=list,
+        description="Optional explicit citation tokens detected by the UI"
+    )
 
 
 class AIRewriteResponse(BaseModel):
@@ -223,3 +237,157 @@ class AIRewriteResponse(BaseModel):
     rewritten_text: str
     key_improvements: List[str]
     model_used: str
+
+
+# ==============================================================================
+# 4. ADMIN GOVERNANCE, CHROMADB RAG, BUDGET RECONCILIATION & DEMO SCHEMAS
+# ==============================================================================
+
+UserRoleLiteral = Literal["RESEARCHER", "INSTITUTION_ADMIN", "SUPER_ADMIN"]
+BudgetStatusLiteral = Literal["PASSED", "WARNING", "FATAL_ERROR"]
+
+
+class AdminUserRowSchema(BaseModel):
+    """User governance row displayed in the System Admin Panel."""
+
+    model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+    user_id: uuid.UUID
+    email: str
+    full_name: str
+    role: UserRoleLiteral
+    is_active: bool
+    submissions_count: int = 0
+    institution: Optional[str] = None
+    department: Optional[str] = None
+    created_at: Optional[datetime] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def resolve_user_id(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "user_id" not in data and "id" in data:
+            data["user_id"] = data["id"]
+        return data
+
+
+class AdminRoleUpdateRequest(BaseModel):
+    """Payload for updating a user's RBAC role or active status."""
+
+    model_config = ConfigDict(from_attributes=True, extra="allow")
+
+    user_id: Optional[uuid.UUID] = None
+    email: Optional[str] = None
+    full_name: Optional[str] = None
+    role: Optional[UserRoleLiteral] = None
+    is_active: Optional[bool] = None
+
+
+class AdminTelemetryResponse(BaseModel):
+    """System-wide KPIs for the System Admin Dashboard."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    total_users: int
+    total_submissions: int
+    master_solicitations_count: int
+    chroma_chunks_indexed: int
+    cache_hit_rate_pct: float
+    avg_gemini_latency_ms: float
+    total_tokens_used: int
+    active_users_count: Optional[int] = None
+    system_status: Optional[str] = "HEALTHY"
+    timestamp: Optional[datetime] = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class CitationNodeSchema(BaseModel):
+    """Traceable citation node retrieved from ChromaDB agency solicitation chunks."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    source_document: str
+    page_number: int
+    chunk_text: str
+    section: Optional[str] = None
+    relevance_score: Optional[float] = None
+
+
+class RAGQueryRequest(BaseModel):
+    """Natural-language compliance question targeted at an indexed solicitation."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    solicitation_id: uuid.UUID
+    question: str = Field(..., min_length=3, max_length=1000)
+    top_k: int = Field(5, ge=1, le=20)
+
+
+class RAGQueryResponse(BaseModel):
+    """Synthesized RAG compliance answer supported by ChromaDB citation nodes."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    solicitation_id: uuid.UUID
+    question: str
+    answer: str
+    citations: List[CitationNodeSchema] = Field(default_factory=list)
+    confidence_score: Optional[float] = 0.95
+    model_used: Optional[str] = "gemini-1.5-flash"
+
+
+class BudgetDiscrepancyItemSchema(BaseModel):
+    """Line-item reconciliation between tabular budget and narrative justification."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    category: str
+    tabular_amount: Decimal
+    narrative_amount: Decimal
+    delta_amount: Decimal
+    status: BudgetStatusLiteral
+    narrative_quote: str
+    page_number: int
+    remediation_note: Optional[str] = None
+
+
+class BudgetReconciliationResponse(BaseModel):
+    """Comprehensive financial reconciliation report returned by SRO financial engine."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    submission_id: uuid.UUID
+    status: BudgetStatusLiteral
+    items: List[BudgetDiscrepancyItemSchema] = Field(default_factory=list)
+    total_tabular_amount: Decimal
+    total_narrative_amount: Decimal
+    delta_amount: Decimal
+    discrepancies_count: int = 0
+    variance_display: str = "$0.00 Variance"
+    executive_summary: str
+    reconciliation_timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class ContextRewriteAPIRequest(BaseModel):
+    """Payload for citation-locked, trim-window context-preserving AI rewrite."""
+
+    section_name: str = Field(..., min_length=1, max_length=255)
+    original_text: str = Field(..., min_length=1)
+    weakness_context: str = Field(default="", max_length=2000)
+    target_trim_pct: float = Field(default=-15.0, ge=-45.0, le=25.0)
+    lock_citations: bool = Field(default=True)
+
+
+class DemoSessionRequest(BaseModel):
+    """Role selection payload for Capstone Demo Bar session switching."""
+
+    role: UserRoleLiteral
+
+
+class DemoSessionResponse(BaseModel):
+    """Authenticated persona session payload for live capstone demonstrations."""
+
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    user: UserResponse
+    recommended_view: str
+    showcase_submission_id: Optional[uuid.UUID] = None

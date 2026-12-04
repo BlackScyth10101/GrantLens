@@ -38,11 +38,18 @@ import {
   Cpu,
   RefreshCw,
   Sliders,
+  Columns2,
 } from 'lucide-react';
 import { API_BASE, extractErrorMessage } from '../../apiConfig';
 import GeminiAdvisor from './GeminiAdvisor';
+import SplitScreenAuditor from '../SplitScreenAuditor';
 
-export default function SubmissionPortal({ user, token, onSignOut }) {
+export default function SubmissionPortal({
+  user,
+  token,
+  onSignOut,
+  onOpenCertificate,
+}) {
   // ---------------------------------------------------------------------------
   // 1. FORM & INGESTION STATE
   // ---------------------------------------------------------------------------
@@ -67,6 +74,10 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiStep, setAiStep] = useState(1);
   const [aiError, setAiError] = useState(null);
+  const [showSplitAuditor, setShowSplitAuditor] = useState(false);
+  const [ospSubmitting, setOspSubmitting] = useState(false);
+  const [ospSubmittedStatus, setOspSubmittedStatus] = useState(null);
+  const [ospError, setOspError] = useState(null);
 
   // ---------------------------------------------------------------------------
   // 3. INGESTION SUBMISSION HANDLER
@@ -156,12 +167,47 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
     }
   };
 
+  const handleSubmitToOsp = async () => {
+    if (!auditResult?.submission_id) return;
+    setOspSubmitting(true);
+    setOspError(null);
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/v1/submissions/${auditResult.submission_id}/submit-to-osp`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            indirect_cost_rate: 48.5,
+            researcher_notes:
+              'Submitted from Researcher Workspace after pre-flight compliance audit.',
+          }),
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(extractErrorMessage(data, 'Failed to submit proposal to University OSP.'));
+      }
+      setOspSubmittedStatus(data.status || 'SUBMITTED_TO_OSP');
+    } catch (err) {
+      setOspError(err.message);
+    } finally {
+      setOspSubmitting(false);
+    }
+  };
+
   // ---------------------------------------------------------------------------
   // 5. RESET STATE TO SUBMIT NEW GRANT
   // ---------------------------------------------------------------------------
   const handleReset = () => {
     setAuditResult(null);
     setAiReview(null);
+    setShowSplitAuditor(false);
+    setOspSubmittedStatus(null);
+    setOspError(null);
     setSolicitationFile(null);
     setProposalFile(null);
     setTitle('');
@@ -169,6 +215,17 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
     setError(null);
     setAiError(null);
   };
+
+  if (auditResult && showSplitAuditor) {
+    return (
+      <SplitScreenAuditor
+        auditResult={auditResult}
+        aiReview={aiReview}
+        token={token}
+        onBack={() => setShowSplitAuditor(false)}
+      />
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8">
@@ -193,10 +250,6 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
         </div>
 
         <div className="flex items-center gap-3">
-          <span className="text-xs bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            FastAPI Dual-Engine Active
-          </span>
           <button
             onClick={onSignOut}
             className="text-xs bg-navy-800 hover:bg-navy-750 text-slate-300 px-3 py-1.5 rounded-lg border border-navy-700 transition-colors"
@@ -450,17 +503,69 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
             </div>
 
             {/* Quick Action Button */}
-            {activeTab === 'formatting' && !aiReview && (
+            <div className="flex items-center gap-2">
               <button
-                onClick={handleRunAiAudit}
-                disabled={aiLoading}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-brand-500 hover:bg-brand-400 text-slate-950 text-xs font-bold rounded-xl transition-all shadow-md shadow-brand-500/20 cursor-pointer disabled:opacity-50"
+                type="button"
+                onClick={() => setShowSplitAuditor(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-navy-800 hover:bg-navy-750 text-brand-300 border border-brand-500/40 text-xs font-bold rounded-xl transition-all cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                {aiLoading ? 'Evaluating with Gemini...' : 'Run Gemini AI Narrative Review'}
+                <Columns2 className="w-3.5 h-3.5 text-brand-400" />
+                Split-Screen Auditor
               </button>
-            )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenCertificate?.(auditResult.submission_id, {
+                    ...auditResult,
+                    piName: user?.full_name,
+                    institution_name: user?.institution,
+                    compositeScore:
+                      aiReview?.overall_composite_score ?? auditResult.audit_score,
+                    status: ospSubmittedStatus || 'DRAFT',
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-bold rounded-xl transition-all cursor-pointer"
+              >
+                <Award className="w-3.5 h-3.5" />
+                Official Compliance Certificate
+              </button>
+
+              {!ospSubmittedStatus ? (
+                <button
+                  type="button"
+                  disabled={ospSubmitting}
+                  onClick={handleSubmitToOsp}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-navy-800 hover:bg-navy-700 text-slate-100 border border-navy-600 text-xs font-bold rounded-xl transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <Building className="w-3.5 h-3.5 text-brand-400" />
+                  {ospSubmitting ? 'Submitting to OSP...' : 'Submit to University OSP'}
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {ospSubmittedStatus}
+                </span>
+              )}
+
+              {activeTab === 'formatting' && !aiReview && (
+                <button
+                  onClick={handleRunAiAudit}
+                  disabled={aiLoading}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-brand-500 hover:bg-brand-400 text-slate-950 text-xs font-bold rounded-xl transition-all shadow-md shadow-brand-500/20 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {aiLoading ? 'Evaluating with Gemini...' : 'Run Gemini AI Narrative Review'}
+                </button>
+              )}
+            </div>
           </div>
+
+          {ospError && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+              {ospError}
+            </div>
+          )}
 
           {/* ===================================================================
               TAB 1: FORMATTING & HEURISTIC RULE ENGINE (WEEK 2)
