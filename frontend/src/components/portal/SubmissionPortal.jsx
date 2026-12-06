@@ -104,6 +104,34 @@ function formatMasterAgencyLabel(m) {
   return code || agency || m.title || 'Custom Agency Solicitation';
 }
 
+function resolveAgencyOptionForMaster(m) {
+  if (!m) return PRESET_AGENCY_OPTIONS[0];
+  const haystack = `${m.solicitation_code || ''} ${m.funding_agency || ''} ${m.title || ''}`.toLowerCase();
+  if (haystack.includes('nsf 24-500') || haystack.includes('nsf-24-500')) {
+    return PRESET_AGENCY_OPTIONS[0];
+  }
+  if (haystack.includes('nih') && (haystack.includes('r01') || haystack.includes('pa-25-301'))) {
+    return PRESET_AGENCY_OPTIONS[1];
+  }
+  if (haystack.includes('doe') && (haystack.includes('early career') || haystack.includes('de-foa'))) {
+    return PRESET_AGENCY_OPTIONS[2];
+  }
+  if (haystack.includes('horizon europe') || haystack.includes('horizon-cl4')) {
+    return PRESET_AGENCY_OPTIONS[3];
+  }
+  return formatMasterAgencyLabel(m);
+}
+
+function findMasterForAgencyOption(agencyLabel, masters) {
+  if (!Array.isArray(masters) || masters.length === 0) return null;
+  return masters.find((m) => resolveAgencyOptionForMaster(m) === agencyLabel) || null;
+}
+
+function pickDefaultMaster(masters) {
+  if (!Array.isArray(masters) || masters.length === 0) return null;
+  return findMasterForAgencyOption(PRESET_AGENCY_OPTIONS[0], masters) || masters[0];
+}
+
 export default function SubmissionPortal({
   user,
   token,
@@ -145,10 +173,11 @@ export default function SubmissionPortal({
         const data = await res.json();
         if (!active || !Array.isArray(data)) return;
         setMasterSolicitations(data);
-        if (data.length > 0 && !hasCustomFileRef.current) {
-          setSelectedMasterId((prev) => prev || data[0].solicitation_id);
+        const initialMaster = pickDefaultMaster(data);
+        if (initialMaster && !hasCustomFileRef.current) {
+          setSelectedMasterId((prev) => prev || initialMaster.solicitation_id);
           setSolicitationSource('library');
-          setFundingAgency(formatMasterAgencyLabel(data[0]));
+          setFundingAgency(resolveAgencyOptionForMaster(initialMaster));
         }
       } catch {
         // Non-fatal: researcher can still upload a custom solicitation PDF
@@ -368,10 +397,11 @@ export default function SubmissionPortal({
     setTitle('');
     setActivePresetLabel(null);
     setPresetLoadingId(null);
-    if (masterSolicitations.length > 0) {
+    const defaultMaster = pickDefaultMaster(masterSolicitations);
+    if (defaultMaster) {
       setSolicitationSource('library');
-      setSelectedMasterId(masterSolicitations[0].solicitation_id);
-      setFundingAgency(formatMasterAgencyLabel(masterSolicitations[0]));
+      setSelectedMasterId(defaultMaster.solicitation_id);
+      setFundingAgency(resolveAgencyOptionForMaster(defaultMaster));
     } else {
       setSolicitationSource('upload');
       setSelectedMasterId('');
@@ -584,17 +614,52 @@ export default function SubmissionPortal({
                 </label>
                 <select
                   value={fundingAgency}
-                  onChange={(e) => setFundingAgency(e.target.value)}
+                  onChange={(e) => {
+                    const nextAgency = e.target.value;
+                    setFundingAgency(nextAgency);
+                    if (nextAgency === 'Custom Agency Solicitation') {
+                      setSolicitationSource('upload');
+                      setSelectedMasterId('');
+                    } else {
+                      const matched = findMasterForAgencyOption(nextAgency, masterSolicitations);
+                      if (matched) {
+                        setSolicitationSource('library');
+                        setSolicitationFile(null);
+                        setSelectedMasterId(matched.solicitation_id);
+                      }
+                    }
+                  }}
                   className="w-full bg-navy-950 border border-navy-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand-500 transition-colors"
                 >
-                  {!PRESET_AGENCY_OPTIONS.includes(fundingAgency) && (
-                    <option value={fundingAgency}>{fundingAgency}</option>
-                  )}
-                  {PRESET_AGENCY_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
+                  {(() => {
+                    const standard = PRESET_AGENCY_OPTIONS.slice(0, 4);
+                    const customLabel = PRESET_AGENCY_OPTIONS[4];
+                    const extras = masterSolicitations
+                      .map((m) => resolveAgencyOptionForMaster(m))
+                      .filter(
+                        (lbl) =>
+                          lbl &&
+                          lbl !== customLabel &&
+                          !standard.includes(lbl)
+                      );
+                    const uniqueExtras = [...new Set(extras)];
+                    const allOptions = [
+                      ...standard,
+                      ...uniqueExtras,
+                      ...(fundingAgency &&
+                      !standard.includes(fundingAgency) &&
+                      !uniqueExtras.includes(fundingAgency) &&
+                      fundingAgency !== customLabel
+                        ? [fundingAgency]
+                        : []),
+                      customLabel,
+                    ];
+                    return allOptions.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ));
+                  })()}
                 </select>
               </div>
             </div>
@@ -612,10 +677,11 @@ export default function SubmissionPortal({
                         setSolicitationFile(null);
                         const chosen =
                           masterSolicitations.find((m) => m.solicitation_id === selectedMasterId) ||
-                          masterSolicitations[0];
+                          findMasterForAgencyOption(fundingAgency, masterSolicitations) ||
+                          pickDefaultMaster(masterSolicitations);
                         if (chosen) {
                           setSelectedMasterId(chosen.solicitation_id);
-                          setFundingAgency(formatMasterAgencyLabel(chosen));
+                          setFundingAgency(resolveAgencyOptionForMaster(chosen));
                         }
                       }}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
@@ -682,7 +748,7 @@ export default function SubmissionPortal({
                                 (m) => m.solicitation_id === nextId
                               );
                               if (chosen) {
-                                setFundingAgency(formatMasterAgencyLabel(chosen));
+                                setFundingAgency(resolveAgencyOptionForMaster(chosen));
                               }
                             }}
                             className="w-full bg-navy-900 border border-navy-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-400"

@@ -29,6 +29,7 @@ from routes import router as api_v1_router, platform_telemetry
 from routers.admin_router import router as admin_router
 from routers.institution_router import router as institution_router
 from routers.certificate_router import router as certificate_router
+from scripts.seed_master_solicitations import seed_default_master_solicitations
 
 
 async def _seed_default_super_admin() -> None:
@@ -64,6 +65,8 @@ async def lifespan(app: FastAPI):
     """
     await init_db()
     await _seed_default_super_admin()
+    async with AsyncSessionLocal() as session:
+        await seed_default_master_solicitations(session)
     yield
 
 

@@ -40,6 +40,7 @@ from database import Base, get_db
 from main import app
 from models import User, UserRole
 from scripts.seed_institution import seed_nsu_institution
+from scripts.seed_master_solicitations import seed_default_master_solicitations
 from services.chroma_service import (
     ChromaRAGService,
     DeterministicHashEmbeddingFunction,
@@ -126,6 +127,7 @@ async def master_select_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async with httpx.AsyncClient(
         transport=transport, base_url="http://testserver"
     ) as client:
+        client._test_ctx = (session_factory, str(upload_dir), isolated_chroma)  # type: ignore[attr-defined]
         yield client
 
     app.dependency_overrides.clear()
@@ -321,3 +323,68 @@ async def test_submission_upload_solicitation_validation_and_backward_compat(
     )
     assert custom_res.status_code == 202, custom_res.text
     assert custom_res.json()["solicitation_pages"] == 2
+
+
+@pytest.mark.asyncio
+async def test_seed_default_master_solicitations_populates_all_four_agencies(
+    master_select_env: httpx.AsyncClient,
+):
+    """Idempotent startup seeding populates NSF, NIH R01, DOE ECRP, and Horizon Europe."""
+    client = master_select_env
+    session_factory, upload_dir, isolated_chroma = client._test_ctx  # type: ignore[attr-defined]
+
+    async with session_factory() as session:
+        first_run = await seed_default_master_solicitations(
+            session, upload_dir=upload_dir, chroma_service=isolated_chroma
+        )
+    assert first_run["seeded"] == 4
+    assert first_run["total_masters"] == 4
+
+    async with session_factory() as session:
+        second_run = await seed_default_master_solicitations(
+            session, upload_dir=upload_dir, chroma_service=isolated_chroma
+        )
+    assert second_run["seeded"] == 0
+    assert second_run["total_masters"] == 4
+
+    researcher_headers = await _login_headers(
+        client,
+        "dr.rahman@northsouth.edu",
+        os.getenv("SEED_FACULTY_PASSWORD", "NSU_Faculty_2026!"),
+    )
+    lib_res = await client.get("/api/v1/admin/solicitations/master", headers=researcher_headers)
+    assert lib_res.status_code == 200, lib_res.text
+    items = lib_res.json()
+    codes = {m["solicitation_code"] for m in items}
+    assert codes == {
+        "NSF 24-500",
+        "NIH PA-25-301",
+        "DOE DE-FOA-0003450",
+        "HORIZON-CL4-2026",
+    }
+    assert all(m["page_count"] == 2 for m in items)
+
+    prop_bytes = (SAMPLES_DIR / "NSF_24-500_Compliant_Proposal_Sample.pdf").read_bytes()
+    for code, label in (
+        ("NIH PA-25-301", "NIH R01 Research Project Grant"),
+        ("DOE DE-FOA-0003450", "DOE Early Career Research Program"),
+    ):
+        master = next(m for m in items if m["solicitation_code"] == code)
+        up_res = await client.post(
+            "/api/v1/submissions/upload",
+            headers=researcher_headers,
+            data={
+                "title": f"Test Submission for {code}",
+                "funding_agency": label,
+                "master_solicitation_id": master["solicitation_id"],
+            },
+            files={
+                "proposal_file": (
+                    "NSF_24-500_Compliant_Proposal_Sample.pdf",
+                    prop_bytes,
+                    "application/pdf",
+                )
+            },
+        )
+        assert up_res.status_code == 202, up_res.text
+        assert up_res.json()["solicitation_pages"] == 2
