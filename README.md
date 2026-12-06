@@ -38,7 +38,9 @@ GrantLens/
 │   │   ├── core.py                          # Users, submissions, documents, audits, budget & AI reviews
 │   │   └── institution.py                   # Institutions, InstitutionalReviews & lifecycle state machine
 │   ├── routers/
-│   │   └── week5_institution_and_rewrites.py # OSP queue, submit-to-osp, decisions & stateful apply-rewrite
+│   │   ├── admin_router.py                  # Admin governance, ChromaDB RAG & budget reconciliation
+│   │   ├── certificate_router.py            # Compliance certificate JSON/HTML/PDF exporter
+│   │   └── institution_router.py            # OSP queue, submit-to-osp, decisions & stateful apply-rewrite
 │   ├── services/
 │   │   ├── _gemini_client.py                # Shared Gemini client wrapper & fallback handling
 │   │   ├── section_rubric_scorer.py         # Section parser, Chroma rule lookup & 0-100 rubric scorer
@@ -48,18 +50,28 @@ GrantLens/
 │   ├── scripts/
 │   │   └── seed_institution.py              # Idempotent NSU OSP tenant, admin & faculty seeder
 │   ├── tests/
-│   │   ├── test_ingestion_pipeline.py
-│   │   ├── test_week5_ai_rubric.py
-│   │   └── test_week5_institution_api.py
+│   │   ├── test_admin_portal_contract.py
+│   │   ├── test_ai_rubric_scoring.py
+│   │   ├── test_auth_and_rbac.py
+│   │   ├── test_institution_workflow.py
+│   │   ├── test_osp_draft_dossier.py
+│   │   ├── test_platform_e2e.py
+│   │   ├── test_proposal_remediation_lifecycle.py
+│   │   └── test_researcher_sample_kit.py
 │   └── requirements.txt
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx                          # Overview, Audit Workspace & /institution routing
+│   │   ├── App.jsx                          # Landing, Audit Workspace, OSP & Admin routing
 │   │   ├── apiConfig.js                     # API_BASE (VITE_API_BASE_URL override) & error parser
 │   │   └── components/
+│   │       ├── AdminPortal.jsx              # Role-gated Super Admin governance & ChromaDB indexer
+│   │       ├── CertificatePreviewModal.jsx  # Official compliance certificate preview & export
 │   │       ├── InstitutionPortal.jsx        # Role-gated OSP review queue & F&A decision drawer
 │   │       ├── RewriterPlayground.jsx       # Trim slider, citation lock & apply-to-draft workflow
+│   │       ├── RoleSwitcherBar.jsx          # Session switcher bar (?demo=1 / Ctrl+Shift+D)
 │   │       ├── SectionScoreBreakdown.jsx    # Per-section 0-100 scorecard visualizer
+│   │       ├── SplitScreenAuditor.jsx       # Side-by-side manuscript & audit inspector
+│   │       ├── landing/                     # HomePage and supporting landing components
 │   │       └── portal/                      # AuthPortal, SubmissionPortal & GeminiAdvisor
 │   └── package.json
 ├── others/                                  # Weekly progress reports & presentation decks
@@ -138,7 +150,7 @@ Running `python scripts/seed_institution.py` idempotently provisions the **North
 
 ```bash
 cd backend
-pytest tests/test_week5_institution_api.py tests/test_week5_ai_rubric.py -v
+pytest tests/test_institution_workflow.py tests/test_ai_rubric_scoring.py tests/test_platform_e2e.py -v
 ```
 
 **Frontend lint & production build:**

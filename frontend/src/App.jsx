@@ -23,9 +23,9 @@ import AuthPortal from './components/portal/AuthPortal';
 import SubmissionPortal from './components/portal/SubmissionPortal';
 import InstitutionPortal from './components/InstitutionPortal';
 import AdminPortal from './components/AdminPortal';
-import CapstoneDemoBar from './components/CapstoneDemoBar';
+import RoleSwitcherBar from './components/RoleSwitcherBar';
 import CertificatePreviewModal from './components/CertificatePreviewModal';
-import EditorialLanding from './components/landing/EditorialLanding';
+import HomePage from './components/landing/HomePage';
 
 function normalizeRole(user, token) {
   if (!user || !token) return '';
@@ -251,7 +251,7 @@ function App() {
   return (
     <div className="min-h-screen bg-[#070A12] text-slate-100 flex flex-col font-sans selection:bg-brand-500 selection:text-white">
       {showDemoBar && (
-        <CapstoneDemoBar
+        <RoleSwitcherBar
           currentUser={currentUser}
           currentView={currentView}
           onSessionSwitch={handleDemoSessionSwitch}
@@ -438,7 +438,7 @@ function App() {
       />
 
       {currentView === 'landing' && (
-        <EditorialLanding
+        <HomePage
           activeRole={activeRole}
           onStartPrimary={handleEnterWorkspace}
           onSelectRolePortal={handleSelectRolePortal}

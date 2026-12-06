@@ -17,7 +17,7 @@ import {
   Sparkles,
   UploadCloud,
 } from 'lucide-react';
-import editorialHeroImg from '../../assets/grantlens-editorial-hero.png';
+import heroBannerImg from '../../assets/grantlens-hero-banner.png';
 
 const VALUE_METRICS = [
   {
@@ -127,7 +127,7 @@ const OSP_WORKFLOW_STEPS = [
   },
 ];
 
-export default function EditorialLanding({
+export default function HomePage({
   activeRole,
   onStartPrimary,
   onSelectRolePortal,
@@ -141,7 +141,7 @@ export default function EditorialLanding({
           =================================================================== */}
       <section className="relative min-h-[86svh] flex items-center overflow-hidden border-b border-slate-800/80">
         <img
-          src={editorialHeroImg}
+          src={heroBannerImg}
           alt="University researchers reviewing grant compliance dossiers in a research library"
           className="absolute inset-0 w-full h-full object-cover object-center"
         />

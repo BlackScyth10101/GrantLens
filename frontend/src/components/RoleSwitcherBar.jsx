@@ -62,7 +62,7 @@ const DEMO_PERSONAS = [
 
 const COLLAPSE_STORAGE_KEY = 'grantlens_demo_bar_collapsed';
 
-export default function CapstoneDemoBar({
+export default function RoleSwitcherBar({
   currentUser,
   currentView,
   onSessionSwitch,
