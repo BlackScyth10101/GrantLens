@@ -25,7 +25,7 @@ import InstitutionPortal from './components/InstitutionPortal';
 import AdminPortal from './components/AdminPortal';
 import CapstoneDemoBar from './components/CapstoneDemoBar';
 import CertificatePreviewModal from './components/CertificatePreviewModal';
-import IdeaForgeInspiredLanding from './components/landing/IdeaForgeInspiredLanding';
+import EditorialLanding from './components/landing/EditorialLanding';
 
 function normalizeRole(user, token) {
   if (!user || !token) return '';
@@ -438,7 +438,7 @@ function App() {
       />
 
       {currentView === 'landing' && (
-        <IdeaForgeInspiredLanding
+        <EditorialLanding
           activeRole={activeRole}
           onStartPrimary={handleEnterWorkspace}
           onSelectRolePortal={handleSelectRolePortal}

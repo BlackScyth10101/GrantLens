@@ -127,7 +127,7 @@ const OSP_WORKFLOW_STEPS = [
   },
 ];
 
-export default function IdeaForgeInspiredLanding({
+export default function EditorialLanding({
   activeRole,
   onStartPrimary,
   onSelectRolePortal,
