@@ -34,6 +34,7 @@ from models import (
     SubmissionStatus,
     User,
 )
+from services.budget_service import BudgetReconciliationService
 from services.section_cache import (
     build_section_cache_key,
     compute_text_sha256,
@@ -567,6 +568,205 @@ async def list_institution_submissions(
         total_count=len(items),
         submissions=items,
     )
+
+
+@router.get("/institution/submissions/{submission_id}/dossier")
+async def get_institution_submission_dossier(
+    submission_id: uuid.UUID,
+    current_user: User = Depends(require_role("INSTITUTION_ADMIN")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """
+    Return the full Reviewer Dashboard dossier (heuristic formatting findings,
+    extracted PDF page geometry/text, budget line items & reconciliation, and
+    saved AI review) for any submission or draft in the OSP officer's institution.
+    """
+    if current_user.institution_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Institution admin account is not assigned to an institution tenant.",
+        )
+
+    inst_res = await db.execute(
+        select(Institution).where(Institution.id == current_user.institution_id)
+    )
+    institution = inst_res.scalar_one_or_none()
+    if institution is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Assigned institution tenant does not exist.",
+        )
+
+    query = (
+        select(GrantSubmission)
+        .where(
+            GrantSubmission.id == submission_id,
+            GrantSubmission.institution_id == current_user.institution_id,
+        )
+        .options(
+            selectinload(GrantSubmission.user),
+            selectinload(GrantSubmission.documents),
+            selectinload(GrantSubmission.audit_reports).selectinload(AuditReport.findings),
+            selectinload(GrantSubmission.ai_reviews),
+            selectinload(GrantSubmission.budget_items),
+            selectinload(GrantSubmission.institutional_reviews),
+        )
+    )
+    res = await db.execute(query)
+    submission = res.scalar_one_or_none()
+    if submission is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Grant submission not found within your institution.",
+        )
+
+    latest_audit = _latest_item(submission.audit_reports)
+    latest_ai = _latest_item(submission.ai_reviews)
+    latest_rev = _latest_item(submission.institutional_reviews, attr="reviewed_at")
+
+    sol_doc = next(
+        (d for d in submission.documents if d.doc_type == DocumentType.SOLICITATION),
+        None,
+    )
+    prop_doc = next(
+        (d for d in submission.documents if d.doc_type == DocumentType.DRAFT_PROPOSAL),
+        None,
+    )
+    prop_meta = dict(prop_doc.extracted_metadata or {}) if prop_doc else {}
+
+    raw_page_map = prop_meta.get("extracted_text_by_page") or {}
+    page_text_map: dict[int, str] = {}
+    for page_key, page_val in raw_page_map.items():
+        try:
+            page_text_map[int(page_key)] = str(page_val)
+        except (TypeError, ValueError):
+            continue
+
+    budget_items_payload = [
+        {
+            "id": str(b.id),
+            "category": b.category,
+            "requested_amount": float(b.requested_amount),
+            "currency": b.currency or "USD",
+            "variance": float(b.variance) if b.variance is not None else 0.0,
+            "notes": b.notes or "",
+        }
+        for b in submission.budget_items
+    ]
+    total_budget = float(
+        BudgetReconciliationService.calculate_tabular_total(list(submission.budget_items))
+    )
+    if total_budget == 0.0 and submission.osp_executive_brief:
+        total_budget = float(submission.osp_executive_brief.get("total_requested_budget", 0.0) or 0.0)
+
+    budget_reconciliation = None
+    if submission.budget_items and page_text_map:
+        rec = BudgetReconciliationService.reconcile_submission_items(
+            budget_items=list(submission.budget_items),
+            page_text_map=page_text_map,
+        )
+        budget_reconciliation = {
+            "status": rec["status"],
+            "variance_display": rec["variance_display"],
+            "executive_summary": rec["executive_summary"],
+            "total_tabular_amount": float(rec["total_tabular_amount"]),
+            "total_narrative_amount": float(rec["total_narrative_amount"]),
+            "delta_amount": float(rec["delta_amount"]),
+            "items": [
+                {
+                    "category": row["category"],
+                    "tabular_amount": float(row["tabular_amount"]),
+                    "narrative_amount": float(row["narrative_amount"]),
+                    "delta_amount": float(row["delta_amount"]),
+                    "status": row["status"],
+                    "narrative_quote": row["narrative_quote"],
+                    "page_number": row["page_number"],
+                    "remediation_note": row["remediation_note"],
+                }
+                for row in rec["items"]
+            ],
+        }
+
+    findings_payload = (
+        [
+            {
+                "id": str(f.id),
+                "severity": f.severity.value if hasattr(f.severity, "value") else str(f.severity),
+                "category": f.category.value if hasattr(f.category, "value") else str(f.category),
+                "message": f.message,
+                "remediation_advice": f.remediation_advice,
+            }
+            for f in latest_audit.findings
+        ]
+        if latest_audit
+        else []
+    )
+
+    ai_review_payload = None
+    if latest_ai is not None:
+        ai_review_payload = {
+            "id": str(latest_ai.id),
+            "submission_id": str(submission.id),
+            "model_version": latest_ai.model_version,
+            "overall_composite_score": latest_ai.overall_composite_score,
+            "panel_recommendation": latest_ai.panel_recommendation,
+            "rubric_scores": {
+                "intellectual_merit": latest_ai.intellectual_merit_score,
+                "broader_impacts": latest_ai.broader_impacts_score,
+                "solicitation_alignment": latest_ai.solicitation_alignment_score,
+                "budget_feasibility": latest_ai.budget_feasibility_score,
+            },
+            "executive_summary": latest_ai.executive_summary,
+            "section_critiques": list(latest_ai.section_critiques or []),
+            "created_at": latest_ai.created_at.isoformat() if latest_ai.created_at else None,
+        }
+
+    return {
+        "submission_id": str(submission.id),
+        "title": submission.title,
+        "funding_agency": submission.funding_agency,
+        "solicitation_id": submission.solicitation_id,
+        "status": submission.status,
+        "pi_name": submission.user.full_name if submission.user else "Unknown Researcher",
+        "pi_email": submission.user.email if submission.user else "",
+        "department": (submission.user.department if submission.user else None) or "",
+        "institution_name": institution.name,
+        "indirect_cost_rate": submission.indirect_cost_rate,
+        "max_indirect_cost_rate": institution.max_indirect_cost_rate,
+        "solicitation_pages": sol_doc.page_count if sol_doc else 1,
+        "proposal_pages": prop_doc.page_count if prop_doc else 1,
+        "total_budget_extracted": total_budget,
+        "audit_score": latest_audit.total_score if latest_audit else None,
+        "audit_status": (
+            latest_audit.status.value
+            if latest_audit and hasattr(latest_audit.status, "value")
+            else (str(latest_audit.status) if latest_audit else None)
+        ),
+        "institutional_signoff_ready": (
+            bool(latest_audit.institutional_signoff_ready) if latest_audit else False
+        ),
+        "findings_count": len(findings_payload),
+        "findings": findings_payload,
+        "budget_items": budget_items_payload,
+        "budget_reconciliation": budget_reconciliation,
+        "document_metadata": {
+            "dominant_font_name": prop_meta.get("dominant_font_name", "Times-Roman"),
+            "dominant_font_size": prop_meta.get("dominant_font_size", 11.0),
+            "min_font_size": prop_meta.get("min_font_size", 11.0),
+            "min_margins": prop_meta.get("min_margins")
+            or {"top_in": 1.0, "bottom_in": 1.0, "left_in": 1.0, "right_in": 1.0},
+            "sections_detected": prop_meta.get("sections_detected") or [],
+            "extracted_text_by_page": prop_meta.get("extracted_text_by_page") or {},
+            "section_texts": submission.section_texts or {},
+        },
+        "ai_review": ai_review_payload,
+        "osp_executive_brief": submission.osp_executive_brief,
+        "latest_review": (
+            InstitutionalReviewSummary.model_validate(latest_rev).model_dump(mode="json")
+            if latest_rev
+            else None
+        ),
+    }
 
 
 @router.post(

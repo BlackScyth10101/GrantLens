@@ -253,6 +253,7 @@ class GrantSubmission(Base):
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("status", SubmissionStatus.DRAFT.value)
         kwargs.setdefault("section_texts", {})
+        kwargs.setdefault("is_master_template", False)
         super().__init__(**kwargs)
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -297,6 +298,15 @@ class GrantSubmission(Base):
         default=SubmissionStatus.DRAFT.value,
         server_default=SubmissionStatus.DRAFT.value,
         nullable=False,
+    )
+
+    # Global master solicitation template flag published by SUPER_ADMIN into ChromaDB
+    is_master_template: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="0",
+        nullable=False,
+        index=True,
     )
 
     # Proposed indirect cost (F&A) rate percentage (checked against institution ceiling)
@@ -468,6 +478,14 @@ class Document(Base):
         JSON,
         nullable=False,
         default=dict,
+    )
+
+    # Marks official master agency guideline PDFs indexed into ChromaDB
+    is_master_template: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default="0",
+        nullable=False,
     )
 
     created_at: Mapped[datetime] = mapped_column(

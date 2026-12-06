@@ -400,16 +400,28 @@ class ContextPreservingRewriter:
         protected: Dict[str, str] = {}
         placeholder_weights: Dict[str, int] = {}
         working = original_text.strip()
-        tokens_to_protect = list(constraints.citations if lock_citations else []) + list(constraints.metrics)
-        # Replace longer tokens first to avoid partial shadowing (e.g. [1] vs [1, 2]).
-        tokens_to_protect.sort(key=len, reverse=True)
+        raw_tokens = list(constraints.citations if lock_citations else []) + list(constraints.metrics)
+        # Deduplicate and sort longest-first so compound citations/numbers match before substrings.
+        tokens_to_protect = sorted(
+            {tok for tok in raw_tokens if tok},
+            key=len,
+            reverse=True,
+        )
 
-        for idx, literal in enumerate(tokens_to_protect):
-            placeholder = f"__LOCKED_{idx}__"
-            if literal in working:
+        if tokens_to_protect:
+            token_pattern = re.compile("|".join(re.escape(tok) for tok in tokens_to_protect))
+            counter = 0
+
+            def _protect_match(match: re.Match[str]) -> str:
+                nonlocal counter
+                literal = match.group(0)
+                placeholder = f"__LOCKED_{counter}__"
+                counter += 1
                 protected[placeholder] = literal
                 placeholder_weights[placeholder] = max(1, count_words(literal))
-                working = working.replace(literal, placeholder)
+                return placeholder
+
+            working = token_pattern.sub(_protect_match, working)
 
         def _effective_wc(token_list: Sequence[str]) -> int:
             total = 0
@@ -483,8 +495,12 @@ class ContextPreservingRewriter:
             changes.append("Expanded narrative with concrete milestone and compliance context.")
 
         rebuilt = " ".join(words)
-        for placeholder, literal in protected.items():
-            rebuilt = rebuilt.replace(placeholder, literal)
+        if protected:
+            rebuilt = re.sub(
+                r"__LOCKED_\d+__",
+                lambda match: protected.get(match.group(0), match.group(0)),
+                rebuilt,
+            )
 
         # Clean stray double punctuation or spacing around commas/periods
         rebuilt = re.sub(r"\s+([,.;:!?])", r"\1", rebuilt)

@@ -21,9 +21,38 @@ import os
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from database import init_db
+from sqlalchemy import select
+from auth import get_password_hash
+from database import AsyncSessionLocal, init_db
+from models import User, UserRole
 from routes import router as api_v1_router, platform_telemetry
+from routers.week4_admin_and_audit import router as week4_router
 from routers.week5_institution_and_rewrites import router as week5_router
+from routers.certificate_router import router as certificate_router
+
+
+async def _seed_default_super_admin() -> None:
+    """Idempotently ensure the default SUPER_ADMIN account exists for admin sign-in."""
+    super_email = os.getenv("SEED_SUPER_ADMIN_EMAIL", "superadmin@grantlens.dev").strip()
+    super_password = os.getenv("SEED_SUPER_ADMIN_PASSWORD", "GrantLens_Super_2026!")
+
+    async with AsyncSessionLocal() as session:
+        existing = (
+            await session.execute(select(User).where(User.email == super_email))
+        ).scalar_one_or_none()
+        if existing is None:
+            session.add(
+                User(
+                    email=super_email,
+                    hashed_password=get_password_hash(super_password),
+                    full_name="Prof. Hasin Anzum Inan (System Super Admin)",
+                    institution="GrantLens Central Administration",
+                    role=UserRole.SUPER_ADMIN.value,
+                    department="Platform Governance",
+                    is_active=True,
+                )
+            )
+            await session.commit()
 
 
 @asynccontextmanager
@@ -34,6 +63,7 @@ async def lifespan(app: FastAPI):
     ensuring all relational models and foreign key constraints exist.
     """
     await init_db()
+    await _seed_default_super_admin()
     yield
 
 
@@ -72,8 +102,14 @@ app.add_middleware(
 # Mount primary `/api/v1` router containing auth, ingestion, and Gemini AI routes
 app.include_router(api_v1_router)
 
+# Mount Week 4 Admin Governance, ChromaDB RAG, Budget Reconciliation & Scoring routes
+app.include_router(week4_router)
+
 # Mount Week 5 Multi-Tenant Institution, OSP Workflow & Stateful Rewrite routes
 app.include_router(week5_router)
+
+# Mount Compliance Certificate & Audit Dossier Export routes
+app.include_router(certificate_router)
 
 
 # ------------------------------------------------------------------------------

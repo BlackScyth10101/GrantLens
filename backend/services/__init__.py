@@ -1,5 +1,19 @@
 """GrantLens Week 5 domain services: section cache, AI rubric scorer, context rewriter, and institutional policy."""
 
+from .budget_service import BudgetReconciliationService
+from .certificate_exporter import (
+    CertificateBudgetLine,
+    CertificateDossier,
+    CertificateSectionItem,
+    ComplianceCertificateExporter,
+    compute_certificate_sha256,
+    verify_certificate_sha256,
+)
+from .chroma_service import (
+    ChromaRAGService,
+    DeterministicHashEmbeddingFunction,
+    chroma_rag_service,
+)
 from .context_rewriter import (
     CITATION_REGEX,
     METRIC_REGEX,
@@ -44,12 +58,19 @@ from .section_rubric_scorer import (
 
 __all__ = [
     "BudgetCategoryInput",
+    "BudgetReconciliationService",
     "CALIBRATION_SYSTEM_PROMPT",
     "CITATION_REGEX",
     "CalibrationBand",
+    "CertificateBudgetLine",
+    "CertificateDossier",
+    "CertificateSectionItem",
+    "ChromaRAGService",
+    "ComplianceCertificateExporter",
     "ContextPreservingRewriter",
     "ContextRewriteResult",
     "DEFAULT_FA_CAP_PCT",
+    "DeterministicHashEmbeddingFunction",
     "ExtractedConstraints",
     "InstitutionalPolicyConfig",
     "InstitutionalPolicyEvaluator",
@@ -67,7 +88,9 @@ __all__ = [
     "SectionRubricScorer",
     "TARGET_SECTIONS",
     "build_section_cache_key",
+    "chroma_rag_service",
     "clamp_score",
+    "compute_certificate_sha256",
     "compute_text_sha256",
     "compute_trim_window",
     "count_words",
@@ -75,5 +98,6 @@ __all__ = [
     "normalize_identifier",
     "resolve_calibration_band",
     "section_cache",
+    "verify_certificate_sha256",
     "verify_constraints",
 ]
