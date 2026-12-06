@@ -6,12 +6,13 @@ GrantLens catches desk-rejection formatting errors, F&A indirect cost cap breach
 
 ---
 
-## Core Capabilities (Weeks 1–5)
+## Core Capabilities
 
-- **Dual-PDF Ingestion & Geometry Verification**: Parses agency solicitations and draft proposals using PyMuPDF and `pdfplumber` to check font sizes (`>= 10pt`), page margins (`>= 0.75in`), mandatory sections, and extracted budget line items.
-- **Google Gemini 1.5 Flash SRO Rubric Engine**: Evaluates proposals across *Intellectual Merit*, *Broader Impacts*, *Solicitation Alignment*, and *Budget Feasibility*, generating 0–100 section scorecards and side-by-side section critiques (with deterministic fallback when running offline).
-- **Context-Preserving Rewrite Playground & SHA-256 Section Cache**: Supports configurable word-trim targets (`-5%` to `-30%`), locked inline citation checks (`[1]`, `[2–4]`), quantitative metric preservation, and stateful `PATCH /api/v1/submissions/{id}/apply-rewrite` updates that invalidate only the edited section's SHA-256 cache entry and recalculate composite scores.
-- **Multi-Tenant University OSP Portal (`/institution`)**: Role-gated (`INSTITUTION_ADMIN`) review queue scoped strictly by `institution_id`, automated OSP Executive Risk Briefs, MTDC / F&A overhead cap verification, and submission lifecycle transitions (`DRAFT` → `SUBMITTED_TO_OSP` → `INSTITUTION_APPROVED` / `REVISION_REQUIRED`).
+- **Dual-PDF Ingestion & Geometry Verification**: Parses agency solicitations and draft proposals using PyMuPDF and `pdfplumber` to check font sizes (`>= 10pt`), page margins (`>= 0.75in`), mandatory sections, and extracted budget line items. Also supports **direct Admin Library selection** (`master_solicitation_id`) with two-way agency syncing so researchers don't need to upload a personal solicitation PDF every time, plus a 1-click **Sample Audit Test Kit**.
+- **Google Gemini 1.5 Flash SRO Rubric Engine**: Evaluates proposals across *Intellectual Merit*, *Broader Impacts*, *Solicitation Alignment*, and *Budget Feasibility*, generating 0–100 section scorecards and side-by-side section critiques (with deterministic `SectionRubricScorer` fallback when running offline).
+- **Context-Preserving Rewrite Playground & SHA-256 Section Cache**: Supports configurable word-trim targets (`-5%` to `-30%`), single-pass locked inline citation checks (`[1]`, `[2–4]`), quantitative metric preservation, and stateful `PATCH /api/v1/submissions/{id}/apply-rewrite` updates that invalidate only the edited section's SHA-256 cache entry and recalculate composite scores.
+- **Multi-Tenant University OSP Portal & Reviewer Dashboard (`/institution`)**: Role-gated (`INSTITUTION_ADMIN`) review queue scoped strictly by `institution_id`, automated OSP Executive Risk Briefs, MTDC / F&A overhead cap verification, unified **Split-Screen Auditor** (`SplitScreenAuditor.jsx`) across submitted & draft manuscripts, submission lifecycle transitions (`DRAFT` → `SUBMITTED_TO_OSP` → `APPROVED` / `REVISION_REQUIRED`), and SHA-256 **Compliance Certificate** export (JSON, HTML, PDF).
+- **System Super Admin & ChromaDB Vector RAG (`/admin`)**: Auto-seeds 4 standard agency calls (`NSF 24-500`, `NIH PA-25-301`, `DOE DE-FOA-0003450`, `HORIZON-CL4-2026`) on startup, supports custom Master Solicitation PDF indexing (600-character overlapping chunks, 100-char overlap) with offline deterministic SHA-256 hash embeddings, live SQL/cache telemetry, and user/role governance.
 
 ---
 
@@ -43,17 +44,23 @@ GrantLens/
 │   │   └── institution_router.py            # OSP queue, submit-to-osp, decisions & stateful apply-rewrite
 │   ├── services/
 │   │   ├── _gemini_client.py                # Shared Gemini client wrapper & fallback handling
-│   │   ├── section_rubric_scorer.py         # Section parser, Chroma rule lookup & 0-100 rubric scorer
-│   │   ├── context_rewriter.py              # Trim window & citation/metric lock verifier
+│   │   ├── budget_service.py                # Financial table & narrative budget reconciliation
+│   │   ├── certificate_exporter.py          # SHA-256 tamper-evident dossier & PDF exporter
+│   │   ├── chroma_service.py                # ChromaDB chunking (600/100), embeddings & RAG query
+│   │   ├── context_rewriter.py              # Single-pass trim window & citation/metric lock verifier
 │   │   ├── institutional_policy.py          # MTDC & institutional F&A overhead cap evaluator
-│   │   └── section_cache.py                 # Granular SHA-256 section cache invalidation
+│   │   ├── section_cache.py                 # Granular SHA-256 section cache invalidation
+│   │   └── section_rubric_scorer.py         # Section parser, Chroma rule lookup & 0-100 rubric scorer
 │   ├── scripts/
-│   │   └── seed_institution.py              # Idempotent NSU OSP tenant, admin & faculty seeder
+│   │   ├── generate_researcher_samples.py   # Sample NSF solicitation & compliant/flawed PDF builder
+│   │   ├── seed_institution.py              # Idempotent NSU OSP tenant, admin & faculty seeder
+│   │   └── seed_master_solicitations.py     # Idempotent 4-agency Master Solicitation & ChromaDB seeder
 │   ├── tests/
 │   │   ├── test_admin_portal_contract.py
 │   │   ├── test_ai_rubric_scoring.py
 │   │   ├── test_auth_and_rbac.py
 │   │   ├── test_institution_workflow.py
+│   │   ├── test_master_solicitation_selection.py
 │   │   ├── test_osp_draft_dossier.py
 │   │   ├── test_platform_e2e.py
 │   │   ├── test_proposal_remediation_lifecycle.py
@@ -74,7 +81,8 @@ GrantLens/
 │   │       ├── landing/                     # HomePage and supporting landing components
 │   │       └── portal/                      # AuthPortal, SubmissionPortal & GeminiAdvisor
 │   └── package.json
-├── others/                                  # Weekly progress reports & presentation decks
+├── samples/                                 # Sample NSF 24-500 solicitation, compliant & flawed drafts
+├── others/                                  # Reports, slides & demo presenter materials
 └── docker-compose.yml                       # PostgreSQL 16 + FastAPI container stack
 ```
 
@@ -117,13 +125,14 @@ This starts `grantlens_postgres_db` on port `5432` and `grantlens_fastapi_web` o
 
 ## Seeded Demo Credentials
 
-Running `python scripts/seed_institution.py` idempotently provisions the **North South University — Office of Sponsored Projects** tenant (`52.0%` max F&A overhead cap) along with sample faculty submissions:
+Server startup (`main.py` lifespan) automatically seeds `superadmin@grantlens.dev` plus **4 default Admin Master Solicitations** (`NSF 24-500`, `NIH PA-25-301`, `DOE DE-FOA-0003450`, `HORIZON-CL4-2026`). Running `python scripts/seed_institution.py` idempotently provisions the **North South University — Office of Sponsored Projects** tenant (`52.0%` max F&A overhead cap) along with sample faculty submissions:
 
 | Role | Email | Password | Portal Access |
 | :--- | :--- | :--- | :--- |
-| **OSP Admin (`INSTITUTION_ADMIN`)** | `osp@grantlens.dev` | `NSU_OSP_Admin_2026!` | `/institution` queue & sign-off drawer |
-| **Faculty Researcher** | `dr.rahman@northsouth.edu` | `NSU_Faculty_2026!` | Researcher workspace |
-| **Faculty Researcher** | `dr.chowdhury@northsouth.edu` | `NSU_Faculty_2026!` | Researcher workspace |
+| **System Super Admin (`SUPER_ADMIN`)** | `superadmin@grantlens.dev` | `GrantLens_Super_2026!` | `/admin` governance & ChromaDB indexer |
+| **OSP Admin (`INSTITUTION_ADMIN`)** | `osp@grantlens.dev` | `NSU_OSP_Admin_2026!` | `/institution` queue, Reviewer Dashboard & sign-off |
+| **Faculty Researcher** | `dr.rahman@northsouth.edu` | `NSU_Faculty_2026!` | Researcher audit workspace |
+| **Faculty Researcher** | `dr.chowdhury@northsouth.edu` | `NSU_Faculty_2026!` | Researcher audit workspace |
 
 ---
 
@@ -134,23 +143,29 @@ Running `python scripts/seed_institution.py` idempotently provisions the **North
 | `POST` | `/api/v1/auth/register` | Register researcher (auto-links institution tenant by domain or `institution_id`) |
 | `POST` | `/api/v1/auth/login` | Authenticate user and issue JWT tokens |
 | `GET` | `/api/v1/auth/me` | Fetch active user profile |
-| `POST` | `/api/v1/submissions/upload` | Upload solicitation & proposal PDFs for heuristic layout/budget audit |
+| `POST` | `/api/v1/submissions/upload` | Ingest draft proposal with either uploaded `solicitation_file` or `master_solicitation_id` |
 | `POST` | `/api/v1/submissions/{id}/ai-audit` | Run Gemini SRO rubric evaluation (`GET` retrieves stored review) |
 | `POST` | `/api/v1/submissions/{id}/ai-rewrite` | Generate section rewrite with trim target & citation lock |
 | `PATCH` | `/api/v1/submissions/{id}/apply-rewrite` | Persist accepted rewrite, invalidate section SHA-256 cache & recalculate score |
 | `POST` | `/api/v1/submissions/{id}/submit-to-osp` | Transition draft to `SUBMITTED_TO_OSP` and generate OSP Executive Brief |
 | `GET` | `/api/v1/institution/submissions` | List tenant-scoped faculty submissions (`INSTITUTION_ADMIN` only) |
+| `GET` | `/api/v1/institution/submissions/{id}/dossier` | Fetch full hydrated audit/rubric/budget dossier for Split-Screen Reviewer Dashboard |
 | `POST` | `/api/v1/institution/submissions/{id}/decision` | Record `APPROVED` or `REVISION_REQUIRED` OSP verdict |
+| `GET` | `/api/v1/submissions/{id}/certificate` | Export SHA-256 Compliance Certificate (JSON, HTML, or PDF) |
+| `GET` / `PATCH` | `/api/v1/admin/users` | Admin user directory & role/status updates (`SUPER_ADMIN` only) |
+| `GET` | `/api/v1/admin/telemetry` | Live SQL user/submission counts, ChromaDB chunk count & cache hit rate |
+| `GET` / `POST` | `/api/v1/admin/solicitations/master` | List or publish Master Solicitation guidelines into ChromaDB |
+| `POST` | `/api/v1/rag/query` | Query solicitation guidelines with page-cited evidence chunks |
 
 ---
 
 ## Verification
 
-**Backend test suite:**
+**Backend test suite (38 tests):**
 
 ```bash
 cd backend
-pytest tests/test_institution_workflow.py tests/test_ai_rubric_scoring.py tests/test_platform_e2e.py -v
+python -m pytest -q --ignore=tests/test_ingestion_pipeline.py
 ```
 
 **Frontend lint & production build:**

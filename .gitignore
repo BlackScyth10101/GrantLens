@@ -62,3 +62,9 @@ desktop.ini
 *.user
 *.sw?
 ~$*
+
+# Local Demo Recordings
+*.mp4
+*.webm
+others/demo_segments/
+others/demo_2min_segments/
