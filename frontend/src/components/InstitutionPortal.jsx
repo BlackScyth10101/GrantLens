@@ -13,8 +13,11 @@ import {
   MessageSquare,
   ArrowLeft,
   Filter,
+  Columns2,
+  FileText,
 } from 'lucide-react';
 import { API_BASE, extractErrorMessage } from '../apiConfig';
+import SplitScreenAuditor from './SplitScreenAuditor';
 
 const ALLOWED_OSP_ROLES = [
   'institution_admin',
@@ -22,7 +25,7 @@ const ALLOWED_OSP_ROLES = [
   'osp_admin',
 ];
 
-const QUEUE_FILTERS = ['All', 'Pending Review', 'Approved', 'Revision Required'];
+const QUEUE_FILTERS = ['All', 'Draft', 'Pending Review', 'Approved', 'Revision Required'];
 
 const DEFAULT_COHORT = {
   institutionName: 'Stanford University — Office of Sponsored Research',
@@ -132,6 +135,9 @@ function getStatusPillClasses(status) {
   if (status === 'Revision Required') {
     return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
   }
+  if (status === 'Draft') {
+    return 'bg-violet-500/15 text-violet-300 border-violet-500/30';
+  }
   return 'bg-cyan-500/15 text-cyan-400 border-cyan-500/30';
 }
 
@@ -146,7 +152,9 @@ function normalizeSubmissionItem(raw, maxFaCap) {
   const latestReview = raw?.latest_review || null;
   const rawStatus = String(raw?.status || '').toUpperCase();
   let uiStatus = 'Pending Review';
-  if (rawStatus === 'INSTITUTION_APPROVED' || rawStatus === 'APPROVED') {
+  if (rawStatus === 'DRAFT' || raw?.status === 'Draft') {
+    uiStatus = 'Draft';
+  } else if (rawStatus === 'INSTITUTION_APPROVED' || rawStatus === 'APPROVED') {
     uiStatus = 'Approved';
   } else if (rawStatus === 'REVISION_REQUIRED') {
     uiStatus = 'Revision Required';
@@ -231,6 +239,110 @@ export default function InstitutionPortal({
   const [reviewerComment, setReviewerComment] = useState('');
   const [actionLoading, setActionLoading] = useState(false);
   const [actionError, setActionError] = useState(null);
+  const [activeDashboard, setActiveDashboard] = useState(null);
+  const [dashboardLoadingId, setDashboardLoadingId] = useState(null);
+  const [dashboardError, setDashboardError] = useState(null);
+  const [aiGenerating, setAiGenerating] = useState(false);
+
+  const openReviewerDashboard = async (submission) => {
+    setDashboardError(null);
+    const isLiveUuid = UUID_REGEX.test(String(submission.id));
+    if (token && isLiveUuid) {
+      setDashboardLoadingId(submission.id);
+      try {
+        const res = await fetch(
+          `${API_BASE}/api/v1/institution/submissions/${submission.id}/dossier`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          }
+        );
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data) {
+          throw new Error(
+            extractErrorMessage(data, 'Unable to load reviewer dashboard for this submission.')
+          );
+        }
+        setSelectedId(null);
+        setActiveDashboard({
+          submission,
+          auditResult: data,
+          aiReview: data.ai_review || null,
+        });
+      } catch (err) {
+        setDashboardError(err.message);
+      } finally {
+        setDashboardLoadingId(null);
+      }
+      return;
+    }
+
+    setSelectedId(null);
+    setActiveDashboard({
+      submission,
+      auditResult: {
+        submission_id: submission.id,
+        title: submission.grantTitle,
+        funding_agency: submission.fundingAgency,
+        pi_name: submission.piName,
+        institution_name: cohort.institutionName,
+        audit_score: submission.compositeScore,
+        institutional_signoff_ready: submission.status === 'Approved',
+        proposal_pages: 1,
+        findings: [],
+        budget_items: [],
+        document_metadata: {
+          section_texts: {
+            'Executive Risk Brief': submission.executiveRiskBrief,
+          },
+        },
+        osp_executive_brief: {
+          recommendation_summary: submission.executiveRiskBrief,
+        },
+      },
+      aiReview: null,
+    });
+  };
+
+  const handleRunAiAuditForDashboard = async (submissionId) => {
+    if (!token || !submissionId) return;
+    setAiGenerating(true);
+    setDashboardError(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/submissions/${submissionId}/ai-audit`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      const aiData = await res.json().catch(() => null);
+      if (!res.ok || !aiData) {
+        throw new Error(extractErrorMessage(aiData, 'AI evaluation failed for this draft.'));
+      }
+      setActiveDashboard((prev) =>
+        prev
+          ? {
+              ...prev,
+              aiReview: aiData,
+            }
+          : prev
+      );
+      setSubmissions((prev) =>
+        prev.map((item) =>
+          item.id === submissionId
+            ? {
+                ...item,
+                compositeScore: Number(aiData.overall_composite_score ?? item.compositeScore),
+              }
+            : item
+        )
+      );
+    } catch (err) {
+      setDashboardError(err.message);
+    } finally {
+      setAiGenerating(false);
+    }
+  };
 
   useEffect(() => {
     if (!authorized || !token || initialSubmissions) return;
@@ -435,6 +547,19 @@ export default function InstitutionPortal({
     );
   }
 
+  if (activeDashboard) {
+    return (
+      <SplitScreenAuditor
+        auditResult={activeDashboard.auditResult}
+        aiReview={activeDashboard.aiReview}
+        token={token}
+        onBack={() => setActiveDashboard(null)}
+        onRunAiAudit={handleRunAiAuditForDashboard}
+        aiGenerating={aiGenerating}
+      />
+    );
+  }
+
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-6">
       {/* University Cohort Banner */}
@@ -626,13 +751,14 @@ export default function InstitutionPortal({
                         )}`}
                       >
                         {item.status === 'Pending Review' && <Clock className="w-3 h-3" />}
+                        {item.status === 'Draft' && <FileText className="w-3 h-3" />}
                         {item.status === 'Approved' && <CheckCircle2 className="w-3 h-3" />}
                         {item.status === 'Revision Required' && <AlertTriangle className="w-3 h-3" />}
                         {item.status}
                       </span>
                     </td>
                     <td className="py-4 px-5 align-top text-right">
-                      <div className="inline-flex items-center justify-end gap-2">
+                      <div className="inline-flex items-center justify-end gap-2 flex-wrap">
                         {item.status === 'Approved' && (
                           <button
                             type="button"
@@ -652,6 +778,17 @@ export default function InstitutionPortal({
                         )}
                         <button
                           type="button"
+                          disabled={dashboardLoadingId === item.id}
+                          onClick={() => openReviewerDashboard(item)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-navy-800 hover:bg-navy-700 text-brand-300 border border-brand-500/35 font-bold text-xs transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          <Columns2 className="w-3.5 h-3.5" />
+                          <span>
+                            {dashboardLoadingId === item.id ? 'Loading...' : 'Reviewer Dashboard'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openReviewDrawer(item)}
                           className="px-3.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-xs transition-all cursor-pointer shadow-sm shadow-brand-500/20"
                         >
@@ -665,6 +802,11 @@ export default function InstitutionPortal({
             </tbody>
           </table>
         </div>
+        {dashboardError && (
+          <div className="px-5 py-3 bg-red-500/10 border-t border-red-500/30 text-xs text-red-300">
+            {dashboardError}
+          </div>
+        )}
       </div>
 
       {/* Interactive OSP Decision Drawer */}
@@ -786,6 +928,26 @@ export default function InstitutionPortal({
 
             {/* Action Buttons */}
             <div className="pt-5 mt-6 border-t border-navy-800 flex flex-col gap-3">
+              <button
+                type="button"
+                disabled={dashboardLoadingId === selectedSubmission.id}
+                onClick={() => openReviewerDashboard(selectedSubmission)}
+                className="w-full py-2.5 px-4 rounded-xl bg-navy-800 hover:bg-navy-700 text-brand-300 border border-brand-500/40 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <Columns2 className="w-4 h-4" />
+                <span>
+                  {dashboardLoadingId === selectedSubmission.id
+                    ? 'Loading Reviewer Dashboard...'
+                    : 'Open Full Reviewer Dashboard'}
+                </span>
+              </button>
+
+              {selectedSubmission.status === 'Draft' && (
+                <div className="p-3 rounded-xl bg-violet-500/10 border border-violet-500/30 text-xs text-violet-200 leading-relaxed">
+                  This manuscript is still in researcher <strong>Draft</strong> stage. You can inspect all audit metrics and AI scores in the full Reviewer Dashboard now; formal OSP sign-off activates once the PI clicks <strong>Submit to University OSP</strong>.
+                </div>
+              )}
+
               {selectedSubmission.status === 'Approved' && (
                 <button
                   type="button"
@@ -807,7 +969,7 @@ export default function InstitutionPortal({
               <div className="flex flex-col sm:flex-row gap-3">
               <button
                 type="button"
-                disabled={actionLoading || !faChecked}
+                disabled={actionLoading || !faChecked || selectedSubmission.status === 'Draft'}
                 onClick={() => handleDecision('Approved')}
                 className="flex-1 py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
@@ -817,9 +979,9 @@ export default function InstitutionPortal({
 
               <button
                 type="button"
-                disabled={actionLoading}
+                disabled={actionLoading || selectedSubmission.status === 'Draft'}
                 onClick={() => handleDecision('Revision Required')}
-                className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-50 cursor-pointer"
+                className="flex-1 py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition-all disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
               >
                 <AlertTriangle className="w-4 h-4" />
                 <span>Request Revisions</span>

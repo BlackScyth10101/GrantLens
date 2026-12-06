@@ -621,9 +621,186 @@ const DEFAULT_AUDIT_DOSSIER = {
   ],
 };
 
+function buildLivePages(auditResult, aiReview, fallbackTitle) {
+  const meta = auditResult?.document_metadata || {};
+  const margins = meta.min_margins || { top_in: 1.0, bottom_in: 1.0, left_in: 1.0, right_in: 1.0 };
+  const marginLeftIn = Number(margins.left_in ?? 1.0);
+  const marginRightIn = Number(margins.right_in ?? 1.0);
+  const marginTopIn = Number(margins.top_in ?? 1.0);
+  const marginBottomIn = Number(margins.bottom_in ?? 1.0);
+  const minFontPt = Number(meta.min_font_size ?? 11.0);
+  const dominantFontName = meta.dominant_font_name || 'Helvetica';
+  const dominantFontSize = Number(meta.dominant_font_size ?? minFontPt).toFixed(1);
+
+  const sharedGeometry = {
+    marginTopIn,
+    marginBottomIn,
+    marginLeftIn,
+    marginRightIn,
+    minFontPt,
+    dominantFont: `${dominantFontName} ${dominantFontSize}pt`,
+    linesPerInch: 5.4,
+    marginPass: marginLeftIn >= 0.75 && marginRightIn >= 0.75 && marginTopIn >= 0.75,
+    fontPass: minFontPt >= 10.0,
+  };
+
+  const extractedMap = meta.extracted_text_by_page || {};
+  const numericPageKeys = Object.keys(extractedMap)
+    .map((k) => Number(k))
+    .filter((n) => Number.isFinite(n) && extractedMap[String(n)])
+    .sort((a, b) => a - b);
+
+  if (numericPageKeys.length > 0) {
+    return numericPageKeys.map((pageNumber) => {
+      const rawText = String(extractedMap[String(pageNumber)] || '').trim();
+      const chunks = rawText
+        .split(/\n{2,}/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+      const paragraphs = (chunks.length > 0 ? chunks : [rawText]).map((text, idx) => ({
+        paragraph_id: `live-p-${pageNumber}-${idx + 1}`,
+        text,
+        spans: [],
+      }));
+      return {
+        pageNumber,
+        geometry: sharedGeometry,
+        sections: [
+          {
+            section_id: `live-sec-${pageNumber}`,
+            sectionNumber: `${pageNumber}.0`,
+            heading: `Extracted Manuscript — Page ${pageNumber}`,
+            wordCount: rawText ? rawText.split(/\s+/).length : 0,
+            paragraphs,
+          },
+        ],
+      };
+    });
+  }
+
+  const sectionEntries = Object.entries(meta.section_texts || {}).filter(([, v]) => Boolean(v));
+  if (sectionEntries.length > 0) {
+    return [
+      {
+        pageNumber: 1,
+        geometry: sharedGeometry,
+        sections: sectionEntries.map(([secName, secText], idx) => ({
+          section_id: `live-sec-${idx + 1}`,
+          sectionNumber: `${idx + 1}.0`,
+          heading: secName,
+          wordCount: String(secText).trim().split(/\s+/).length,
+          paragraphs: [
+            {
+              paragraph_id: `live-p-1-${idx + 1}`,
+              text: String(secText),
+              spans: [],
+            },
+          ],
+        })),
+      },
+    ];
+  }
+
+  const critiques = Array.isArray(aiReview?.section_critiques) ? aiReview.section_critiques : [];
+  if (critiques.length > 0) {
+    return [
+      {
+        pageNumber: 1,
+        geometry: sharedGeometry,
+        sections: critiques.map((c, idx) => ({
+          section_id: `live-sec-${idx + 1}`,
+          sectionNumber: `${idx + 1}.0`,
+          heading: c.section_name || `Section ${idx + 1}`,
+          wordCount: String(c.original_excerpt || '').trim().split(/\s+/).filter(Boolean).length,
+          paragraphs: [
+            {
+              paragraph_id: `live-p-1-${idx + 1}`,
+              text: c.original_excerpt || c.identified_weakness || 'Evaluated proposal section.',
+              spans: [],
+            },
+          ],
+        })),
+      },
+    ];
+  }
+
+  return [
+    {
+      pageNumber: 1,
+      geometry: sharedGeometry,
+      sections: [
+        {
+          section_id: 'live-sec-1',
+          sectionNumber: '1.0',
+          heading: fallbackTitle || 'Submitted Proposal Record',
+          wordCount: 0,
+          paragraphs: [
+            {
+              paragraph_id: 'live-p-1-1',
+              text:
+                auditResult?.osp_executive_brief?.recommendation_summary ||
+                'Proposal metadata and audit telemetry are loaded in the right-hand inspector.',
+              spans: [],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
+function buildLiveBudgetMatrix(auditResult) {
+  const recItems = auditResult?.budget_reconciliation?.items;
+  if (Array.isArray(recItems) && recItems.length > 0) {
+    return recItems.map((row, idx) => ({
+      id: `live-rec-${idx}`,
+      category: row.category,
+      description: row.narrative_quote || 'Tabular vs narrative comparison',
+      tableAmount: Number(row.tabular_amount || 0),
+      narrativeAmount: Number(row.narrative_amount || 0),
+      agencyCap: 'Verify Cap',
+      status:
+        row.status === 'FATAL_ERROR'
+          ? 'FATAL'
+          : row.status === 'PASSED'
+          ? 'RECONCILED'
+          : 'WARNING',
+      ruleCode: '2CFR-200',
+      section_id: 'live-sec-1',
+      paragraph_id: 'live-p-1-1',
+      pageNumber: Number(row.page_number || 1),
+      notes: row.remediation_note || row.narrative_quote || 'Reconciled against proposal narrative.',
+    }));
+  }
+
+  if (Array.isArray(auditResult?.budget_items)) {
+    return auditResult.budget_items.map((item, idx) => {
+      const tableAmt = Number(item.requested_amount ?? item.amount ?? 0);
+      const variance = Number(item.variance || 0);
+      return {
+        id: String(item.id || `live-budget-${idx}`),
+        category: item.category,
+        description: item.notes || 'Extracted tabular budget item',
+        tableAmount: tableAmt,
+        narrativeAmount: Math.max(0, tableAmt - variance),
+        agencyCap: item.currency || 'USD',
+        status: Math.abs(variance) > 0.01 ? 'FATAL' : 'RECONCILED',
+        ruleCode: 'PDFPLUMBER',
+        section_id: 'live-sec-1',
+        paragraph_id: 'live-p-1-1',
+        pageNumber: 1,
+        notes: item.notes || 'Extracted from uploaded proposal budget table.',
+      };
+    });
+  }
+
+  return [];
+}
+
 /**
- * Adapts live SubmissionPortal backend objects (auditResult + aiReview) into the unified
- * SplitScreenAuditor dossier structure, falling back cleanly to DEFAULT_AUDIT_DOSSIER.
+ * Adapts live backend objects (auditResult/dossier + aiReview) into the unified
+ * SplitScreenAuditor dossier structure, falling back to DEFAULT_AUDIT_DOSSIER only
+ * when rendered completely standalone with no live props.
  */
 function normalizeDossier(dossierProp, auditResult, aiReview) {
   if (dossierProp) {
@@ -637,7 +814,11 @@ function normalizeDossier(dossierProp, auditResult, aiReview) {
   const base = DEFAULT_AUDIT_DOSSIER;
   const title = auditResult?.title || base.title;
   const fundingAgency = auditResult?.funding_agency || base.fundingAgency;
-  const totalPages = auditResult?.proposal_pages || base.totalPages;
+  const pages = buildLivePages(auditResult, aiReview, title);
+  const defaultSecId = pages[0]?.sections?.[0]?.section_id || 'live-sec-1';
+  const defaultParaId = pages[0]?.sections?.[0]?.paragraphs?.[0]?.paragraph_id || 'live-p-1-1';
+  const totalPages = auditResult?.proposal_pages || pages.length;
+
   const compositeScore =
     typeof aiReview?.overall_composite_score === 'number'
       ? aiReview.overall_composite_score
@@ -651,70 +832,70 @@ function normalizeDossier(dossierProp, auditResult, aiReview) {
     ? 'CONDITIONAL'
     : 'ACTION_REQUIRED';
 
-  const mappedFlags = Array.isArray(auditResult?.findings) && auditResult.findings.length > 0
+  const mappedFlags = Array.isArray(auditResult?.findings)
     ? auditResult.findings.map((f, idx) => {
         const sev =
           f.severity === 'RED' ? 'fatal' : f.severity === 'YELLOW' ? 'warning' : 'success';
-        const fallbackTarget = base.ruleFlags[idx % base.ruleFlags.length];
         return {
           id: String(f.id || `live-flag-${idx}`),
           severity: sev,
           code: f.category || `RULE-${idx + 1}`,
           category: f.category || 'COMPLIANCE',
-          section_id: fallbackTarget.section_id,
-          paragraph_id: fallbackTarget.paragraph_id,
-          pageNumber: fallbackTarget.pageNumber,
+          section_id: defaultSecId,
+          paragraph_id: defaultParaId,
+          pageNumber: 1,
           title: f.message,
           description: f.message,
           evidence: `Detected during live PyMuPDF / pdfplumber audit (${f.category}).`,
           remediation: f.remediation_advice,
         };
       })
-    : base.ruleFlags;
+    : [];
 
-  const mappedRewrites =
-    Array.isArray(aiReview?.section_critiques) && aiReview.section_critiques.length > 0
-      ? aiReview.section_critiques.map((c, idx) => {
-          const fallbackTarget = base.aiRewrites[idx % base.aiRewrites.length];
-          return {
-            id: `live-rw-${idx}`,
-            section_id: fallbackTarget.section_id,
-            paragraph_id: fallbackTarget.paragraph_id,
-            pageNumber: fallbackTarget.pageNumber,
-            sectionName: c.section_name,
-            ruleCode: c.status || 'GEMINI-AUDIT',
-            severity: c.severity === 'RED' ? 'rose' : 'amber',
-            scoreBefore: Math.round(c.score || 72),
-            scoreProjected: Math.min(99, Math.round((c.score || 72) + 18)),
-            weakness: c.identified_weakness,
-            originalExcerpt: c.original_excerpt,
-            suggestedRewrite: c.suggested_rewrite,
-            rationale: c.remediation_rationale,
-            keyImprovements: [c.remediation_rationale],
-          };
-        })
-      : base.aiRewrites;
+  const mappedRewrites = Array.isArray(aiReview?.section_critiques)
+    ? aiReview.section_critiques.map((c, idx) => {
+        const targetSec = pages[0]?.sections?.[idx % Math.max(1, pages[0]?.sections?.length || 1)];
+        const secId = targetSec?.section_id || defaultSecId;
+        const paraId = targetSec?.paragraphs?.[0]?.paragraph_id || defaultParaId;
+        return {
+          id: `live-rw-${idx}`,
+          section_id: secId,
+          paragraph_id: paraId,
+          pageNumber: 1,
+          sectionName: c.section_name,
+          ruleCode: c.status || 'GEMINI-AUDIT',
+          severity: c.severity === 'RED' ? 'rose' : 'amber',
+          scoreBefore: Math.round(c.score || 72),
+          scoreProjected: Math.min(99, Math.round((c.score || 72) + 18)),
+          weakness: c.identified_weakness,
+          originalExcerpt: c.original_excerpt,
+          suggestedRewrite: c.suggested_rewrite,
+          rationale: c.remediation_rationale,
+          keyImprovements: [c.remediation_rationale],
+        };
+      })
+    : [];
 
   const mappedRubrics = aiReview?.rubric_scores
     ? [
         {
           id: 'live-rub-im',
-          section_id: 'sec-1-summary',
-          paragraph_id: 'p-1-2',
+          section_id: defaultSecId,
+          paragraph_id: defaultParaId,
           pageNumber: 1,
           sectionTitle: 'Intellectual Merit',
           criterion: 'Scientific Rigor, Novelty & Methodology',
           weight: '30%',
           score: Math.round(aiReview.rubric_scores.intellectual_merit),
           status: aiReview.rubric_scores.intellectual_merit >= 85 ? 'STRONG' : 'NEEDS_WORK',
-          strengths: 'Evaluated by Gemini peer-review rubric engine.',
+          strengths: 'Evaluated by peer-review rubric engine.',
           gaps: aiReview.executive_summary || 'See AI Rewriter tab for targeted revisions.',
         },
         {
           id: 'live-rub-bi',
-          section_id: 'sec-3-broader-impacts',
-          paragraph_id: 'p-8-1',
-          pageNumber: 8,
+          section_id: defaultSecId,
+          paragraph_id: defaultParaId,
+          pageNumber: 1,
           sectionTitle: 'Broader Impacts',
           criterion: 'Societal Benefit, STEM Reach & Dissemination',
           weight: '25%',
@@ -725,9 +906,9 @@ function normalizeDossier(dossierProp, auditResult, aiReview) {
         },
         {
           id: 'live-rub-sa',
-          section_id: 'sec-2-methodology',
-          paragraph_id: 'p-4-2',
-          pageNumber: 4,
+          section_id: defaultSecId,
+          paragraph_id: defaultParaId,
+          pageNumber: 1,
           sectionTitle: 'Solicitation Alignment',
           criterion: 'Direct Call Responsiveness & Formatting',
           weight: '25%',
@@ -738,9 +919,9 @@ function normalizeDossier(dossierProp, auditResult, aiReview) {
         },
         {
           id: 'live-rub-bf',
-          section_id: 'sec-4-budget',
-          paragraph_id: 'p-12-1',
-          pageNumber: 12,
+          section_id: defaultSecId,
+          paragraph_id: defaultParaId,
+          pageNumber: 1,
           sectionTitle: 'Budget Feasibility',
           criterion: 'Resource Justification & Financial Reconciliation',
           weight: '20%',
@@ -750,7 +931,7 @@ function normalizeDossier(dossierProp, auditResult, aiReview) {
           gaps: 'Ensure narrative effort aligns 100% with tabular budget sheet.',
         },
       ]
-    : base.sectionRubrics;
+    : [];
 
   return {
     ...base,
@@ -758,9 +939,13 @@ function normalizeDossier(dossierProp, auditResult, aiReview) {
     title,
     fundingAgency,
     solicitationCode: fundingAgency,
+    piName: auditResult?.pi_name || auditResult?.piName || 'Faculty Investigator',
+    institution: auditResult?.institution_name || auditResult?.institution || 'Academic Institution',
     institutionalStatus,
     compositeScore,
     totalPages,
+    pages,
+    budgetMatrix: buildLiveBudgetMatrix(auditResult),
     sectionRubrics: mappedRubrics,
     ruleFlags: mappedFlags,
     aiRewrites: mappedRewrites,
@@ -830,6 +1015,25 @@ function formatUsd(amount) {
   return `$${Number(amount || 0).toLocaleString('en-US')}`;
 }
 
+function EmptyAiSectionCard({ message, onRunAiAudit, submissionId, aiGenerating }) {
+  return (
+    <div className="rounded-xl border border-navy-800 bg-navy-900/70 p-6 text-center space-y-3">
+      <p className="text-xs text-slate-300">{message}</p>
+      {onRunAiAudit && submissionId && (
+        <button
+          type="button"
+          disabled={aiGenerating}
+          onClick={() => onRunAiAudit(submissionId)}
+          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-brand-500 hover:bg-brand-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          {aiGenerating ? 'Generating AI Review...' : 'Run AI Narrative Review'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export default function SplitScreenAuditor({
   dossier = null,
   auditResult = null,
@@ -837,6 +1041,8 @@ export default function SplitScreenAuditor({
   token = null,
   onBack = null,
   onExportDossier = null,
+  onRunAiAudit = null,
+  aiGenerating = false,
 }) {
   const data = useMemo(
     () => normalizeDossier(dossier, auditResult, aiReview),
@@ -1833,6 +2039,15 @@ export default function SplitScreenAuditor({
                   </span>
                 </div>
 
+                {data.sectionRubrics.length === 0 && (
+                  <EmptyAiSectionCard
+                    message="AI Narrative Peer-Review Rubric has not yet been generated for this draft."
+                    onRunAiAudit={onRunAiAudit}
+                    submissionId={auditResult?.submission_id}
+                    aiGenerating={aiGenerating}
+                  />
+                )}
+
                 {data.sectionRubrics.map((rubric) => {
                   const scoreTone =
                     rubric.score >= 85
@@ -1937,9 +2152,25 @@ export default function SplitScreenAuditor({
                       {formatUsd(budgetTotals.narrativeTotal)}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-rose-950/25 border border-rose-500/35 p-3">
-                    <span className="text-[11px] text-rose-300 block">Reconciliation Delta</span>
-                    <span className="text-base font-extrabold font-mono text-rose-400">
+                  <div
+                    className={`rounded-xl p-3 border ${
+                      budgetTotals.delta === 0
+                        ? 'bg-emerald-950/25 border-emerald-500/35'
+                        : 'bg-rose-950/25 border-rose-500/35'
+                    }`}
+                  >
+                    <span
+                      className={`text-[11px] block ${
+                        budgetTotals.delta === 0 ? 'text-emerald-300' : 'text-rose-300'
+                      }`}
+                    >
+                      Reconciliation Delta
+                    </span>
+                    <span
+                      className={`text-base font-extrabold font-mono ${
+                        budgetTotals.delta === 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
                       {budgetTotals.delta === 0 ? '$0' : `+${formatUsd(budgetTotals.delta)}`}
                     </span>
                   </div>
@@ -1974,7 +2205,14 @@ export default function SplitScreenAuditor({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-navy-800/70 text-xs">
-                        {data.budgetMatrix.map((row) => {
+                        {data.budgetMatrix.length === 0 ? (
+                          <tr>
+                            <td colSpan={5} className="py-8 px-4 text-center text-slate-400">
+                              No structured tabular budget line items were extracted from this manuscript.
+                            </td>
+                          </tr>
+                        ) : (
+                          data.budgetMatrix.map((row) => {
                           const diff = row.tableAmount - row.narrativeAmount;
                           const isFatal = row.status === 'FATAL';
                           const isWarn = row.status === 'WARNING';
@@ -2040,7 +2278,8 @@ export default function SplitScreenAuditor({
                               </td>
                             </tr>
                           );
-                        })}
+                        })
+                        )}
                       </tbody>
                     </table>
                   </div>
@@ -2080,7 +2319,14 @@ export default function SplitScreenAuditor({
 
                 {/* Flag Cards */}
                 <div className="space-y-3">
-                  {filteredFlags.map((flag) => {
+                  {filteredFlags.length === 0 ? (
+                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-5 text-center text-xs text-emerald-300">
+                      {data.ruleFlags.length === 0
+                        ? 'All heuristic formatting, typography, margin, and required-section rules passed (0 infractions).'
+                        : 'No findings match the selected severity filter.'}
+                    </div>
+                  ) : (
+                    filteredFlags.map((flag) => {
                     const isFatal = flag.severity === 'fatal';
                     const isWarn = flag.severity === 'warning';
                     const isHighlighted = activeRightItemId === flag.id;
@@ -2158,7 +2404,8 @@ export default function SplitScreenAuditor({
                         </div>
                       </div>
                     );
-                  })}
+                  })
+                  )}
                 </div>
               </div>
             )}
@@ -2170,7 +2417,15 @@ export default function SplitScreenAuditor({
               <div className="space-y-5">
                 {/* Targeted Section Rewrite Cards */}
                 <div className="space-y-4">
-                  {data.aiRewrites.map((rw) => {
+                  {data.aiRewrites.length === 0 ? (
+                    <EmptyAiSectionCard
+                      message="Section-level AI diagnoses and suggested revisions have not yet been generated for this draft."
+                      onRunAiAudit={onRunAiAudit}
+                      submissionId={auditResult?.submission_id}
+                      aiGenerating={aiGenerating}
+                    />
+                  ) : (
+                    data.aiRewrites.map((rw) => {
                     const isApplied = Boolean(appliedRewrites[rw.paragraph_id]);
                     const isHighlighted = activeRightItemId === rw.id;
                     const isRose = rw.severity === 'rose';
@@ -2299,7 +2554,8 @@ export default function SplitScreenAuditor({
                         )}
                       </div>
                     );
-                  })}
+                  })
+                  )}
                 </div>
 
                 {/* On-Demand AI Rewrite Composer */}
@@ -2311,7 +2567,7 @@ export default function SplitScreenAuditor({
                     </h3>
                     <span className="text-[10px] font-mono text-slate-400 flex items-center gap-1">
                       <Cpu className="w-3 h-3 text-cyan-400" />
-                      {token && auditResult?.submission_id ? 'Live FastAPI Endpoint' : 'Interactive Preview'}
+                      {token && auditResult?.submission_id ? 'Live API Engine' : 'Interactive Preview'}
                     </span>
                   </div>
 

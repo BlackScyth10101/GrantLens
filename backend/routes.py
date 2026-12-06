@@ -106,6 +106,22 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 gemini_service = GeminiAuditService()
 
 
+def _has_submission_read_access(submission: GrantSubmission, user: User) -> bool:
+    """Authorize submission owner, same-institution OSP admin, or global super-admin."""
+    role_val = str(getattr(user.role, "value", user.role) or "").strip().upper()
+    if role_val == UserRole.SUPER_ADMIN.value:
+        return True
+    if submission.user_id == user.id:
+        return True
+    if (
+        role_val == UserRole.INSTITUTION_ADMIN.value
+        and user.institution_id is not None
+        and submission.institution_id == user.institution_id
+    ):
+        return True
+    return False
+
+
 # ==============================================================================
 # 1. AUTHENTICATION & RESEARCHER SESSION ENDPOINTS
 # ==============================================================================
@@ -443,10 +459,7 @@ async def trigger_gemini_ai_audit(
     # 1. Fetch submission with eager-loaded relationships
     query = (
         select(GrantSubmission)
-        .where(
-            GrantSubmission.id == submission_id,
-            GrantSubmission.user_id == current_user.id,
-        )
+        .where(GrantSubmission.id == submission_id)
         .options(
             selectinload(GrantSubmission.documents),
             selectinload(GrantSubmission.ai_reviews),
@@ -455,7 +468,7 @@ async def trigger_gemini_ai_audit(
     result = await db.execute(query)
     submission = result.scalar_one_or_none()
 
-    if not submission:
+    if not submission or not _has_submission_read_access(submission, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Grant submission not found or access unauthorized.",
@@ -679,15 +692,13 @@ async def get_saved_gemini_ai_audit(
     query = (
         select(AIReview)
         .join(GrantSubmission, GrantSubmission.id == AIReview.submission_id)
-        .where(
-            AIReview.submission_id == submission_id,
-            GrantSubmission.user_id == current_user.id,
-        )
+        .where(AIReview.submission_id == submission_id)
+        .options(selectinload(AIReview.submission))
     )
     result = await db.execute(query)
     review = result.scalar_one_or_none()
 
-    if not review:
+    if not review or not _has_submission_read_access(review.submission, current_user):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="AI evaluation review has not yet been executed for this submission.",

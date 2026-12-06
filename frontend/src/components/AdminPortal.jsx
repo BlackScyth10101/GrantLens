@@ -771,13 +771,6 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
               Real-time platform telemetry, user role delegation, and live ChromaDB solicitation manual indexing.
             </p>
           </div>
-
-          <div className="flex items-center gap-2">
-            <div className="px-3 py-2 rounded-xl bg-[#0B0F19] border border-slate-800 text-right">
-              <span className="text-[11px] text-slate-400 block font-mono">Loopback Target</span>
-              <span className="text-xs font-bold text-emerald-400 font-mono">127.0.0.1:8000</span>
-            </div>
-          </div>
         </div>
 
         {/* ===================================================================
@@ -789,9 +782,6 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
               <Activity className="w-4 h-4 text-brand-500" />
               <span>Live Infrastructure Telemetry</span>
             </h2>
-            <span className="text-[11px] font-mono text-slate-400">
-              Polling /api/v1/admin/telemetry
-            </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -1095,10 +1085,6 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
               Showing <strong className="text-white">{filteredUsers.length}</strong> of{' '}
               <strong className="text-white">{users.length}</strong> registered institutional researchers
             </span>
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-400" />
-              <span>JWT Bearer Protected • Automatic RFC 6749 Token Header</span>
-            </div>
           </div>
         </section>
 
