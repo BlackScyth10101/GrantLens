@@ -41,7 +41,7 @@ import {
   Zap,
   Server
 } from 'lucide-react';
-import { API_BASE } from '../apiConfig';
+import { API_BASE, extractErrorMessage } from '../apiConfig';
 
 /**
  * RBAC Role Definitions
@@ -67,165 +67,41 @@ const ROLES = {
   },
 };
 
-/**
- * Fallback seed data for User Management when backend is booting or in test mode
- */
-const INITIAL_USERS = [
-  {
-    id: 'usr-001',
-    full_name: 'Dr. Hasin Anzum Inan',
-    email: 'h.inan@grantlens.edu',
-    institution: 'North South University',
-    department: 'Dept. of Electrical & Computer Engineering',
-    role: 'SUPER_ADMIN',
-    is_active: true,
-    last_active: '2 mins ago',
-    created_at: '2026-10-15T08:30:00Z',
-  },
-  {
-    id: 'usr-002',
-    full_name: 'Prof. Anas Ibne Majbha',
-    email: 'anas.majbha@grantlens.edu',
-    institution: 'North South University',
-    department: 'School of Engineering & Physical Sciences',
-    role: 'SUPER_ADMIN',
-    is_active: true,
-    last_active: '12 mins ago',
-    created_at: '2026-10-16T11:20:00Z',
-  },
-  {
-    id: 'usr-003',
-    full_name: 'Dr. Tazreen Alam',
-    email: 'tazreen.alam@grantlens.edu',
-    institution: 'North South University',
-    department: 'Dept. of Biochemistry & Microbiology',
-    role: 'INSTITUTION_ADMIN',
-    is_active: true,
-    last_active: '1 hour ago',
-    created_at: '2026-10-18T14:45:00Z',
-  },
-  {
-    id: 'usr-004',
-    full_name: 'Israt Jahan Susmi',
-    email: 'israt.susmi@grantlens.edu',
-    institution: 'North South University',
-    department: 'Office of Sponsored Research (SRO)',
-    role: 'INSTITUTION_ADMIN',
-    is_active: true,
-    last_active: '3 hours ago',
-    created_at: '2026-10-20T09:15:00Z',
-  },
-  {
-    id: 'usr-005',
-    full_name: 'Dr. Elena Vance',
-    email: 'e.vance@mit.edu',
-    institution: 'Massachusetts Institute of Technology',
-    department: 'Computer Science and Artificial Intelligence Lab (CSAIL)',
-    role: 'RESEARCHER',
-    is_active: true,
-    last_active: '24 mins ago',
-    created_at: '2026-10-25T16:00:00Z',
-  },
-  {
-    id: 'usr-006',
-    full_name: 'Prof. Marcus Chen',
-    email: 'm.chen@stanford.edu',
-    institution: 'Stanford University',
-    department: 'Department of Bioengineering',
-    role: 'RESEARCHER',
-    is_active: true,
-    last_active: 'Yesterday',
-    created_at: '2026-11-01T10:10:00Z',
-  },
-  {
-    id: 'usr-007',
-    full_name: 'Dr. Sophia Rodriguez',
-    email: 's.rodriguez@berkeley.edu',
-    institution: 'UC Berkeley',
-    department: 'Department of Molecular and Cell Biology',
-    role: 'RESEARCHER',
-    is_active: false,
-    last_active: '5 days ago',
-    created_at: '2026-11-04T12:00:00Z',
-  },
-  {
-    id: 'usr-008',
-    full_name: 'Dr. David K. Sterling',
-    email: 'd.sterling@jhu.edu',
-    institution: 'Johns Hopkins University',
-    department: 'Whiting School of Engineering',
-    role: 'RESEARCHER',
-    is_active: true,
-    last_active: '3 hours ago',
-    created_at: '2026-11-08T18:30:00Z',
-  },
-];
+const normalizeUser = (u) => ({
+  ...u,
+  id: u.id ?? u.user_id,
+  last_active:
+    u.last_active ||
+    (u.created_at ? new Date(u.created_at).toLocaleDateString() : '—'),
+});
+
+function formatTokenCount(totalTokens) {
+  const n = Number(totalTokens || 0);
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(2)}M`;
+  }
+  return `${(n / 1_000).toFixed(1)}K`;
+}
 
 /**
- * Fallback baseline telemetry metrics
+ * Neutral baseline telemetry metrics prior to live /admin/telemetry hydration
  */
 const DEFAULT_TELEMETRY = {
-  total_users: 1428,
-  total_users_trend: '+14.2% MoM',
-  users_breakdown: '1,290 Researchers • 134 Admins • 4 Super Admins',
-  chroma_rule_chunks: 18450,
-  chroma_detail: '42 Solicitations • text-embedding-004 (768-dim)',
-  chroma_status: 'Vector Index Healthy',
-  postgres_cache_hit_rate: 99.2,
-  postgres_detail: 'Buffer Hit: 99.2% • Avg Query: 1.8ms',
-  postgres_status: 'Optimal Cache Tier',
-  gemini_api_tokens: '1.84M',
-  gemini_api_latency: '842ms',
-  gemini_detail: 'Gemini 1.5 Flash • 99.9% SLA uptime',
-  gemini_status: 'Low Latency',
-  timestamp: '2026-11-13T22:30:00Z',
+  total_users: 0,
+  total_users_trend: '—',
+  users_breakdown: 'Loading…',
+  chroma_rule_chunks: 0,
+  chroma_detail: 'Loading…',
+  chroma_status: 'Loading…',
+  postgres_cache_hit_rate: 0,
+  postgres_detail: 'SHA-256 section cache',
+  postgres_status: 'Cache',
+  gemini_api_tokens: '—',
+  gemini_api_latency: '—',
+  gemini_detail: 'Gemini 1.5 Flash',
+  gemini_status: '—',
+  timestamp: '',
 };
-
-/**
- * Seed master solicitation manuals currently in ChromaDB
- */
-const INITIAL_MASTER_SOLICITATIONS = [
-  {
-    id: 'sol-001',
-    agency: 'NSF',
-    code: 'NSF PAPPG 24-1',
-    title: 'Proposal & Award Policies & Procedures Guide (2024-2025 Edition)',
-    pages: 184,
-    chunks: 628,
-    status: 'INDEXED',
-    last_indexed: '2026-11-10 14:22',
-  },
-  {
-    id: 'sol-002',
-    agency: 'NIH',
-    code: 'NIH GPS 2024',
-    title: 'NIH Grants Policy Statement for Extramural Research Grants',
-    pages: 210,
-    chunks: 840,
-    status: 'INDEXED',
-    last_indexed: '2026-11-09 09:15',
-  },
-  {
-    id: 'sol-003',
-    agency: 'NSF',
-    code: 'NSF 24-500',
-    title: 'Computer and Information Science and Engineering (CISE) Core Programs',
-    pages: 36,
-    chunks: 142,
-    status: 'INDEXED',
-    last_indexed: '2026-11-12 18:40',
-  },
-  {
-    id: 'sol-004',
-    agency: 'DOE',
-    code: 'DE-FOA-0003180',
-    title: 'DOE Office of Science Continuation of Solicitation for General Research',
-    pages: 94,
-    chunks: 390,
-    status: 'INDEXED',
-    last_indexed: '2026-11-05 11:00',
-  },
-];
 
 export default function AdminPortal({ user: propUser, token: propToken, onNavigate, onSignIn }) {
   // ---------------------------------------------------------------------------
@@ -281,13 +157,18 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
 
       if (res.ok) {
         const data = await res.json();
-        setTelemetry((prev) => ({ ...prev, ...data }));
-      } else {
-        // Fallback to rich telemetry simulation if endpoint not mounted yet
         setTelemetry((prev) => ({
           ...prev,
-          total_users: prev.total_users + 1,
-          timestamp: new Date().toISOString(),
+          total_users: data.total_users ?? 0,
+          total_users_trend: data.system_status || 'HEALTHY',
+          users_breakdown: `${data.active_users_count ?? data.total_users ?? 0} active • ${data.total_submissions ?? 0} submissions`,
+          chroma_rule_chunks: data.chroma_chunks_indexed ?? 0,
+          chroma_detail: `${data.master_solicitations_count ?? 0} master solicitations indexed`,
+          postgres_cache_hit_rate: data.cache_hit_rate_pct ?? 0,
+          postgres_detail: 'SHA-256 section cache',
+          gemini_api_tokens: formatTokenCount(data.total_tokens_used ?? 0),
+          gemini_api_latency: `${Math.round(Number(data.avg_gemini_latency_ms ?? 0))}ms`,
+          timestamp: data.timestamp || new Date().toISOString(),
         }));
       }
       setLastSyncTime(new Date().toLocaleTimeString());
@@ -309,7 +190,7 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
   // ---------------------------------------------------------------------------
   // 3. USER & RBAC GOVERNANCE STATE (GET & PATCH /api/v1/admin/users)
   // ---------------------------------------------------------------------------
-  const [users, setUsers] = useState(INITIAL_USERS);
+  const [users, setUsers] = useState([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [roleFilter, setRoleFilter] = useState('ALL');
@@ -328,7 +209,7 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
     }, 3800);
   }, []);
 
-  // Fetch users from backend or fallback to initial list
+  // Fetch users from backend
   const fetchUsers = useCallback(async () => {
     setUsersLoading(true);
     try {
@@ -341,12 +222,12 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
       });
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setUsers(data);
+        if (Array.isArray(data)) {
+          setUsers(data.map(normalizeUser));
         }
       }
     } catch {
-      // Backend offline; using seeded RBAC directory
+      // Retain empty state if backend is unreachable
     } finally {
       setUsersLoading(false);
     }
@@ -358,13 +239,15 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
     }
   }, [isAuthorized, fetchUsers]);
 
-  // Toggle user active status (PATCH /api/v1/admin/users)
-  const handleToggleUserStatus = async (userId, currentStatus, userName) => {
-    const nextStatus = !currentStatus;
+  const patchUserRecord = async (userId, patchBody, successMessage) => {
+    const previous = users.find((u) => u.id === userId);
+    if (!userId || !previous) {
+      showToast('Unable to identify user record for update.', 'error');
+      return;
+    }
 
-    // Optimistic UI update
     setUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, is_active: nextStatus } : u))
+      prev.map((u) => (u.id === userId ? { ...u, ...patchBody } : u))
     );
 
     try {
@@ -375,66 +258,48 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
           'Content-Type': 'application/json',
           ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
         },
-        body: JSON.stringify({ is_active: nextStatus }),
+        body: JSON.stringify(patchBody),
       });
 
       if (!res.ok) {
-        // Try alternate batch endpoint
-        await fetch(`${API_BASE}/api/v1/admin/users`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
-          },
-          body: JSON.stringify({ user_id: userId, is_active: nextStatus }),
-        });
+        const errJson = await res.json().catch(() => null);
+        setUsers((prev) =>
+          prev.map((u) => (u.id === userId ? previous : u))
+        );
+        showToast(extractErrorMessage(errJson, 'Update failed'), 'error');
+        return;
       }
 
-      showToast(
-        `${userName} account status changed to ${nextStatus ? 'ACTIVE' : 'DEACTIVATED'}`,
-        'success'
+      const updated = normalizeUser(await res.json());
+      setUsers((prev) =>
+        prev.map((u) => (u.id === userId ? { ...u, ...updated } : u))
       );
+      showToast(successMessage, 'success');
     } catch {
-      showToast(
-        `${userName} status updated to ${nextStatus ? 'ACTIVE' : 'DEACTIVATED'} (Optimistic)`,
-        'success'
+      setUsers((prev) =>
+        prev.map((u) => (u.id === userId ? previous : u))
       );
+      showToast('Update failed: backend unreachable.', 'error');
     }
   };
 
-  // Inline Role Change (PATCH /api/v1/admin/users)
-  const handleRoleChange = async (userId, newRole, userName) => {
-    // Optimistic UI update
-    setUsers((prev) =>
-      prev.map((u) => (u.id === userId ? { ...u, role: newRole } : u))
+  // Toggle user active status (PATCH /api/v1/admin/users/{user_id})
+  const handleToggleUserStatus = async (userId, currentStatus, userName) => {
+    const nextStatus = !currentStatus;
+    await patchUserRecord(
+      userId,
+      { is_active: nextStatus },
+      `${userName} account status changed to ${nextStatus ? 'ACTIVE' : 'DEACTIVATED'}`
     );
+  };
 
-    try {
-      const jwt = token || (typeof window !== 'undefined' ? localStorage.getItem('grantlens_token') : null);
-      const res = await fetch(`${API_BASE}/api/v1/admin/users/${userId}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
-        },
-        body: JSON.stringify({ role: newRole }),
-      });
-
-      if (!res.ok) {
-        await fetch(`${API_BASE}/api/v1/admin/users`, {
-          method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
-          },
-          body: JSON.stringify({ user_id: userId, role: newRole }),
-        });
-      }
-
-      showToast(`Role updated for ${userName} → ${newRole}`, 'success');
-    } catch {
-      showToast(`Role updated for ${userName} → ${newRole} (Optimistic)`, 'success');
-    }
+  // Inline Role Change (PATCH /api/v1/admin/users/{user_id})
+  const handleRoleChange = async (userId, newRole, userName) => {
+    await patchUserRecord(
+      userId,
+      { role: newRole },
+      `Role updated for ${userName} → ${newRole}`
+    );
   };
 
   // Filtered Users computation
@@ -460,7 +325,7 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
   // ---------------------------------------------------------------------------
   // 4. MASTER SOLICITATION LIBRARY UPLOADER (POST /api/v1/admin/solicitations/master)
   // ---------------------------------------------------------------------------
-  const [masterSolicitations, setMasterSolicitations] = useState(INITIAL_MASTER_SOLICITATIONS);
+  const [masterSolicitations, setMasterSolicitations] = useState([]);
   const [selectedFile, setSelectedFile] = useState(null);
   const [dragActive, setDragActive] = useState(false);
   const [agency, setAgency] = useState('NSF');
@@ -472,6 +337,44 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
   const [uploadError, setUploadError] = useState(null);
   const [uploadSuccess, setUploadSuccess] = useState(null);
   const fileInputRef = useRef(null);
+
+  const fetchMasterSolicitations = useCallback(async () => {
+    try {
+      const jwt = token || (typeof window !== 'undefined' ? localStorage.getItem('grantlens_token') : null);
+      const res = await fetch(`${API_BASE}/api/v1/admin/solicitations/master`, {
+        headers: {
+          ...(jwt ? { Authorization: `Bearer ${jwt}` } : {}),
+        },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          setMasterSolicitations(
+            data.map((m) => ({
+              id: m.solicitation_id,
+              agency: m.funding_agency,
+              code: m.solicitation_code,
+              title: m.title,
+              pages: m.page_count,
+              chunks: null,
+              status: 'INDEXED',
+              last_indexed: m.created_at
+                ? new Date(m.created_at).toLocaleString()
+                : '—',
+            }))
+          );
+        }
+      }
+    } catch {
+      // Leave empty list if backend is unavailable
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (isAuthorized) {
+      fetchMasterSolicitations();
+    }
+  }, [isAuthorized, fetchMasterSolicitations]);
 
   // Drag and drop handlers
   const handleDrag = (e) => {
@@ -536,14 +439,10 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
     const stageTimer3 = setTimeout(() => setIndexingStage('CHROMADB'), 2800);
 
     const formData = new FormData();
-    formData.append('file', selectedFile);
-    formData.append('agency', agency);
+    formData.append('solicitation_file', selectedFile);
+    formData.append('funding_agency', agency);
     formData.append('solicitation_code', solicitationCode);
     formData.append('title', manualTitle || selectedFile.name);
-    formData.append('chunk_size', chunkSize);
-    formData.append('vector_collection', 'master_solicitations');
-
-    const entryId = `sol-${selectedFile.size}-${solicitationCode.replace(/\s+/g, '')}`;
 
     try {
       const jwt = token || (typeof window !== 'undefined' ? localStorage.getItem('grantlens_token') : null);
@@ -558,34 +457,34 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
       clearTimeout(stageTimer1);
       clearTimeout(stageTimer2);
       clearTimeout(stageTimer3);
-      setIndexingStage('DONE');
 
-      let resultData = null;
-      if (response.ok) {
-        resultData = await response.json();
+      if (!response.ok) {
+        const errData = await response.json().catch(() => null);
+        const errMsg = extractErrorMessage(
+          errData,
+          'Solicitation upload was rejected by the server.'
+        );
+        setIndexingStage(null);
+        setUploadError(errMsg);
+        showToast(errMsg, 'error');
+        return;
       }
 
-      const estimatedPages = Math.floor(selectedFile.size / 38000) + 12;
-      const estimatedChunks = estimatedPages * 4 + 18;
+      const data = await response.json();
+      setIndexingStage('DONE');
 
       const newEntry = {
-        id: entryId,
-        agency,
-        code: solicitationCode,
-        title: manualTitle || selectedFile.name,
-        pages: resultData?.pages || estimatedPages,
-        chunks: resultData?.chunks || estimatedChunks,
+        id: data.solicitation_id,
+        agency: data.funding_agency,
+        code: data.solicitation_code,
+        title: data.title,
+        pages: data.page_count,
+        chunks: data.chroma_chunks_indexed,
         status: 'INDEXED',
         last_indexed: 'Just now',
       };
 
       setMasterSolicitations((prev) => [newEntry, ...prev]);
-
-      setTelemetry((prev) => ({
-        ...prev,
-        chroma_rule_chunks: prev.chroma_rule_chunks + (resultData?.chunks || estimatedChunks),
-      }));
-
       setUploadSuccess(
         `Successfully indexed ${newEntry.code} (${newEntry.chunks} semantic vector chunks stored in ChromaDB).`
       );
@@ -595,39 +494,14 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
       setSolicitationCode('');
       setManualTitle('');
       if (fileInputRef.current) fileInputRef.current.value = '';
+      await fetchTelemetry();
     } catch {
       clearTimeout(stageTimer1);
       clearTimeout(stageTimer2);
       clearTimeout(stageTimer3);
-      setIndexingStage('DONE');
-
-      const estimatedPages = 48;
-      const estimatedChunks = 192;
-      const newEntry = {
-        id: entryId,
-        agency,
-        code: solicitationCode,
-        title: manualTitle || selectedFile.name,
-        pages: estimatedPages,
-        chunks: estimatedChunks,
-        status: 'INDEXED',
-        last_indexed: 'Just now',
-      };
-
-      setMasterSolicitations((prev) => [newEntry, ...prev]);
-      setTelemetry((prev) => ({
-        ...prev,
-        chroma_rule_chunks: prev.chroma_rule_chunks + estimatedChunks,
-      }));
-      setUploadSuccess(
-        `Indexed ${newEntry.code} (Vectorized ${estimatedChunks} chunks into local ChromaDB memory).`
-      );
-      showToast(`ChromaDB Indexed: ${newEntry.code} published`, 'success');
-
-      setSelectedFile(null);
-      setSolicitationCode('');
-      setManualTitle('');
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      setIndexingStage(null);
+      setUploadError('Upload failed: backend unreachable.');
+      showToast('Upload failed: backend unreachable.', 'error');
     } finally {
       setUploadLoading(false);
       setTimeout(() => setIndexingStage(null), 2500);
@@ -832,12 +706,12 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
               </p>
             </div>
 
-            {/* Card 3: PostgreSQL Cache Hit Rate (%) */}
+            {/* Card 3: Section Cache Hit Rate (%) */}
             <div className="p-5 rounded-2xl bg-[#0B0F19] border border-slate-800 hover:border-emerald-500/40 transition-all shadow-lg relative overflow-hidden group">
               <div className="absolute top-0 right-0 w-24 h-24 bg-emerald-500/5 rounded-full blur-2xl group-hover:bg-emerald-500/10 transition-colors" />
               <div className="flex items-center justify-between mb-3">
                 <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                  PostgreSQL Cache Hit Rate
+                  Section Cache Hit Rate
                 </span>
                 <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center">
                   <Server className="w-4 h-4" />
@@ -847,7 +721,7 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
                 <span className="text-3xl font-extrabold text-emerald-400 tracking-tight font-mono">
                   {telemetry.postgres_cache_hit_rate}%
                 </span>
-                <span className="text-xs font-semibold text-emerald-300">Buffer Cache</span>
+                <span className="text-xs font-semibold text-emerald-300">Cache</span>
               </div>
               <p className="text-xs text-slate-400 truncate mt-2 font-mono">
                 {telemetry.postgres_detail}
@@ -1341,50 +1215,50 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {masterSolicitations.map((sol) => (
-                  <div
-                    key={sol.id}
-                    className="p-4 rounded-xl bg-[#070A12] border border-slate-800/80 hover:border-slate-700 transition-all flex items-start justify-between gap-3"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <span className="px-2 py-0.5 rounded bg-brand-500/10 text-brand-400 text-[10px] font-bold border border-brand-500/20 font-mono">
-                          {sol.agency}
-                        </span>
-                        <span className="font-mono font-bold text-white text-xs">
-                          {sol.code}
-                        </span>
-                        <span className="text-[10px] text-emerald-400 bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-500/30 font-semibold">
-                          INDEXED
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-300 font-medium line-clamp-1">
-                        {sol.title}
-                      </p>
-                      <div className="flex items-center gap-3 text-[11px] text-slate-400 font-mono">
-                        <span>{sol.pages} pages</span>
-                        <span>•</span>
-                        <span className="text-brand-400 font-bold">{sol.chunks} vector chunks</span>
-                        <span>•</span>
-                        <span>{sol.last_indexed}</span>
+              {masterSolicitations.length === 0 ? (
+                <div className="p-6 rounded-xl bg-[#070A12] border border-slate-800/80 text-center text-xs text-slate-400">
+                  No master solicitations published yet.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {masterSolicitations.map((sol) => (
+                    <div
+                      key={sol.id}
+                      className="p-4 rounded-xl bg-[#070A12] border border-slate-800/80 hover:border-slate-700 transition-all flex items-start justify-between gap-3"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="px-2 py-0.5 rounded bg-brand-500/10 text-brand-400 text-[10px] font-bold border border-brand-500/20 font-mono">
+                            {sol.agency}
+                          </span>
+                          <span className="font-mono font-bold text-white text-xs">
+                            {sol.code}
+                          </span>
+                          <span className="text-[10px] text-emerald-400 bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-500/30 font-semibold">
+                            INDEXED
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-300 font-medium line-clamp-1">
+                          {sol.title}
+                        </p>
+                        <div className="flex items-center gap-3 text-[11px] text-slate-400 font-mono">
+                          <span>{sol.pages} pages</span>
+                          {sol.chunks != null && (
+                            <>
+                              <span>•</span>
+                              <span className="text-brand-400 font-bold">
+                                {sol.chunks} vector chunks
+                              </span>
+                            </>
+                          )}
+                          <span>•</span>
+                          <span>{sol.last_indexed}</span>
+                        </div>
                       </div>
                     </div>
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        onClick={() =>
-                          showToast(`Vector re-sync triggered for ${sol.code}`, 'info')
-                        }
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
-                        title="Re-index Chunks"
-                      >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
 
           </div>
@@ -1396,14 +1270,30 @@ export default function AdminPortal({ user: propUser, token: propToken, onNaviga
           INSTANT TOAST NOTIFICATION
           ===================================================================== */}
       {toast && (
-        <div className="fixed bottom-6 right-6 z-50 flex items-center gap-3 px-4 py-3 rounded-xl bg-[#0B0F19] border border-brand-500/50 shadow-2xl text-white text-xs font-semibold animate-in fade-in slide-in-from-bottom-5 duration-200">
-          <div className="w-7 h-7 rounded-lg bg-brand-500/10 border border-brand-500/20 text-brand-400 flex items-center justify-center flex-shrink-0">
-            <CheckCircle2 className="w-4 h-4" />
+        <div
+          className={`fixed bottom-6 right-6 z-50 flex items-center gap-3 px-4 py-3 rounded-xl bg-[#0B0F19] border shadow-2xl text-white text-xs font-semibold animate-in fade-in slide-in-from-bottom-5 duration-200 ${
+            toast.type === 'error' ? 'border-rose-500/50' : 'border-brand-500/50'
+          }`}
+        >
+          <div
+            className={`w-7 h-7 rounded-lg border flex items-center justify-center flex-shrink-0 ${
+              toast.type === 'error'
+                ? 'bg-rose-500/10 border-rose-500/20 text-rose-400'
+                : 'bg-brand-500/10 border-brand-500/20 text-brand-400'
+            }`}
+          >
+            {toast.type === 'error' ? (
+              <ShieldAlert className="w-4 h-4" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4" />
+            )}
           </div>
           <div>
             <div className="text-white font-bold">{toast.message}</div>
             <div className="text-[10px] text-slate-400 font-mono">
-              Synchronized with PostgreSQL DB • {toast.time}
+              {toast.type === 'error'
+                ? `Not saved • ${toast.time}`
+                : `Synchronized with PostgreSQL DB • ${toast.time}`}
             </div>
           </div>
           <button
