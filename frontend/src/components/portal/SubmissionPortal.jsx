@@ -19,7 +19,7 @@
  * =============================================================================
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Upload,
   FileText,
@@ -40,6 +40,7 @@ import {
   Sliders,
   Columns2,
   Download,
+  Library,
 } from 'lucide-react';
 import { API_BASE, extractErrorMessage } from '../../apiConfig';
 import GeminiAdvisor from './GeminiAdvisor';
@@ -85,6 +86,24 @@ async function fetchSamplePdfAsFile(url, filename) {
   return new File([blob], filename, { type: 'application/pdf' });
 }
 
+const PRESET_AGENCY_OPTIONS = [
+  'NSF 24-500 (National Science Foundation)',
+  'NIH R01 Research Project Grant',
+  'DOE Early Career Research Program',
+  'Horizon Europe Pillar II',
+  'Custom Agency Solicitation',
+];
+
+function formatMasterAgencyLabel(m) {
+  if (!m) return PRESET_AGENCY_OPTIONS[0];
+  const code = (m.solicitation_code || '').trim();
+  const agency = (m.funding_agency || '').trim();
+  if (code && agency && !code.toLowerCase().includes(agency.toLowerCase())) {
+    return `${code} (${agency})`;
+  }
+  return code || agency || m.title || 'Custom Agency Solicitation';
+}
+
 export default function SubmissionPortal({
   user,
   token,
@@ -95,14 +114,53 @@ export default function SubmissionPortal({
   // 1. FORM & INGESTION STATE
   // ---------------------------------------------------------------------------
   const [title, setTitle] = useState('');
-  const [fundingAgency, setFundingAgency] = useState('NSF 24-500 (National Science Foundation)');
+  const [fundingAgency, setFundingAgency] = useState(PRESET_AGENCY_OPTIONS[0]);
   const [solicitationFile, setSolicitationFile] = useState(null);
+  const [masterSolicitations, setMasterSolicitations] = useState([]);
+  const [mastersLoading, setMastersLoading] = useState(false);
+  const [solicitationSource, setSolicitationSource] = useState('upload');
+  const [selectedMasterId, setSelectedMasterId] = useState('');
   const [proposalFile, setProposalFile] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  const hasCustomFileRef = useRef(false);
 
   // Results of heuristic rule engine audit (Week 2)
   const [auditResult, setAuditResult] = useState(null);
+
+  useEffect(() => {
+    hasCustomFileRef.current = Boolean(solicitationFile);
+  }, [solicitationFile]);
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    const loadMasterSolicitations = async () => {
+      setMastersLoading(true);
+      try {
+        const res = await fetch(`${API_BASE}/api/v1/admin/solicitations/master`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!active || !Array.isArray(data)) return;
+        setMasterSolicitations(data);
+        if (data.length > 0 && !hasCustomFileRef.current) {
+          setSelectedMasterId((prev) => prev || data[0].solicitation_id);
+          setSolicitationSource('library');
+          setFundingAgency(formatMasterAgencyLabel(data[0]));
+        }
+      } catch {
+        // Non-fatal: researcher can still upload a custom solicitation PDF
+      } finally {
+        if (active) setMastersLoading(false);
+      }
+    };
+    loadMasterSolicitations();
+    return () => {
+      active = false;
+    };
+  }, [token]);
 
   // ---------------------------------------------------------------------------
   // 2. WEEK 3 TAB & GEMINI AI STATE
@@ -125,9 +183,17 @@ export default function SubmissionPortal({
   // ---------------------------------------------------------------------------
   // 3. INGESTION SUBMISSION HANDLER
   // ---------------------------------------------------------------------------
-  const executeAuditUpload = async ({ submissionTitle, agency, solFile, propFile }) => {
-    if (!solFile || !propFile) {
-      setError('Please provide both the Solicitation (Call) PDF and your Draft Proposal PDF.');
+  const executeAuditUpload = async ({
+    submissionTitle,
+    agency,
+    solFile,
+    masterSolId,
+    propFile,
+  }) => {
+    if ((!solFile && !masterSolId) || !propFile) {
+      setError(
+        'Please select a published Admin Solicitation (or upload a Solicitation PDF) and provide your Draft Proposal PDF.'
+      );
       return;
     }
 
@@ -137,7 +203,11 @@ export default function SubmissionPortal({
     const formData = new FormData();
     formData.append('title', submissionTitle);
     formData.append('funding_agency', agency);
-    formData.append('solicitation_file', solFile);
+    if (solFile) {
+      formData.append('solicitation_file', solFile);
+    } else if (masterSolId) {
+      formData.append('master_solicitation_id', masterSolId);
+    }
     formData.append('proposal_file', propFile);
 
     try {
@@ -172,7 +242,8 @@ export default function SubmissionPortal({
     await executeAuditUpload({
       submissionTitle: title,
       agency: fundingAgency,
-      solFile: solicitationFile,
+      solFile: solicitationSource === 'upload' ? solicitationFile : null,
+      masterSolId: solicitationSource === 'library' ? selectedMasterId : '',
       propFile: proposalFile,
     });
   };
@@ -188,6 +259,8 @@ export default function SubmissionPortal({
       ]);
       setTitle(preset.title);
       setFundingAgency(preset.fundingAgency);
+      setSolicitationSource('upload');
+      setSelectedMasterId('');
       setSolicitationFile(solFile);
       setProposalFile(propFile);
       setActivePresetLabel(preset.label);
@@ -196,6 +269,7 @@ export default function SubmissionPortal({
           submissionTitle: preset.title,
           agency: preset.fundingAgency,
           solFile,
+          masterSolId: '',
           propFile,
         });
       }
@@ -294,6 +368,15 @@ export default function SubmissionPortal({
     setTitle('');
     setActivePresetLabel(null);
     setPresetLoadingId(null);
+    if (masterSolicitations.length > 0) {
+      setSolicitationSource('library');
+      setSelectedMasterId(masterSolicitations[0].solicitation_id);
+      setFundingAgency(formatMasterAgencyLabel(masterSolicitations[0]));
+    } else {
+      setSolicitationSource('upload');
+      setSelectedMasterId('');
+      setFundingAgency(PRESET_AGENCY_OPTIONS[0]);
+    }
     setActiveTab('formatting');
     setError(null);
     setAiError(null);
@@ -504,39 +587,161 @@ export default function SubmissionPortal({
                   onChange={(e) => setFundingAgency(e.target.value)}
                   className="w-full bg-navy-950 border border-navy-800 rounded-xl px-4 py-2.5 text-sm text-white focus:outline-none focus:border-brand-500 transition-colors"
                 >
-                  <option value="NSF 24-500 (National Science Foundation)">
-                    NSF 24-500 (National Science Foundation)
-                  </option>
-                  <option value="NIH R01 Research Project Grant">NIH R01 Research Project Grant</option>
-                  <option value="DOE Early Career Research Program">DOE Early Career Research Program</option>
-                  <option value="Horizon Europe Pillar II">Horizon Europe Pillar II</option>
-                  <option value="Custom Agency Solicitation">Custom Agency Solicitation</option>
+                  {!PRESET_AGENCY_OPTIONS.includes(fundingAgency) && (
+                    <option value={fundingAgency}>{fundingAgency}</option>
+                  )}
+                  {PRESET_AGENCY_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
                 </select>
               </div>
             </div>
 
-            {/* Dual File Dropzones */}
+            {/* Dual Solicitation & Proposal Selection */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
-              {/* Solicitation File */}
-              <div className="border-2 border-dashed border-navy-750 hover:border-brand-500/50 rounded-2xl p-6 text-center transition-colors bg-navy-950/50">
-                <FileText className="w-10 h-10 text-cyan-400 mx-auto mb-3" />
-                <h3 className="text-sm font-semibold text-white mb-1">Agency Call / Solicitation PDF</h3>
-                <p className="text-xs text-slate-400 mb-4">Ingests guidelines, format rules, budget caps</p>
+              {/* Solicitation Source: Admin Library OR Custom PDF Upload */}
+              <div className="border-2 border-dashed border-navy-750 hover:border-brand-500/50 rounded-2xl p-6 text-center transition-colors bg-navy-950/50 flex flex-col justify-between">
+                <div>
+                  <div className="inline-flex items-center p-1 rounded-xl bg-navy-900 border border-navy-800 mb-4">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSolicitationSource('library');
+                        setSolicitationFile(null);
+                        const chosen =
+                          masterSolicitations.find((m) => m.solicitation_id === selectedMasterId) ||
+                          masterSolicitations[0];
+                        if (chosen) {
+                          setSelectedMasterId(chosen.solicitation_id);
+                          setFundingAgency(formatMasterAgencyLabel(chosen));
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                        solicitationSource === 'library'
+                          ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Library className="w-3.5 h-3.5" />
+                      Admin Library ({masterSolicitations.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSolicitationSource('upload');
+                        setSelectedMasterId('');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                        solicitationSource === 'upload'
+                          ? 'bg-brand-500/20 text-brand-300 border border-brand-500/30'
+                          : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Upload Custom PDF
+                    </button>
+                  </div>
 
-                <input
-                  type="file"
-                  id="solicitationInput"
-                  accept=".pdf,application/pdf"
-                  onChange={(e) => setSolicitationFile(e.target.files[0])}
-                  className="hidden"
-                />
-                <label
-                  htmlFor="solicitationInput"
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-navy-800 hover:bg-navy-700 text-xs font-semibold text-slate-200 rounded-lg cursor-pointer transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  {solicitationFile ? solicitationFile.name : 'Select Solicitation PDF'}
-                </label>
+                  {solicitationSource === 'library' ? (
+                    <>
+                      <Library className="w-10 h-10 text-cyan-400 mx-auto mb-3" />
+                      <h3 className="text-sm font-semibold text-white mb-1">
+                        Published Admin Solicitation Library
+                      </h3>
+                      <p className="text-xs text-slate-400 mb-4">
+                        Select an agency call published by GrantLens Admin — no personal PDF upload needed
+                      </p>
+
+                      {mastersLoading ? (
+                        <div className="text-xs text-slate-400 py-2">
+                          Loading published solicitations...
+                        </div>
+                      ) : masterSolicitations.length === 0 ? (
+                        <div className="rounded-xl border border-navy-800 bg-navy-900/70 p-3 text-xs text-slate-400 space-y-2">
+                          <p>No Admin solicitations have been published yet.</p>
+                          <button
+                            type="button"
+                            onClick={() => setSolicitationSource('upload')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-navy-800 hover:bg-navy-700 text-cyan-300 font-semibold rounded-lg cursor-pointer"
+                          >
+                            Switch to Custom PDF Upload
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-3 text-left">
+                          <select
+                            id="masterSolicitationSelect"
+                            aria-label="Published Admin Solicitation"
+                            value={selectedMasterId}
+                            onChange={(e) => {
+                              const nextId = e.target.value;
+                              setSelectedMasterId(nextId);
+                              const chosen = masterSolicitations.find(
+                                (m) => m.solicitation_id === nextId
+                              );
+                              if (chosen) {
+                                setFundingAgency(formatMasterAgencyLabel(chosen));
+                              }
+                            }}
+                            className="w-full bg-navy-900 border border-navy-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-cyan-400"
+                          >
+                            {masterSolicitations.map((m) => (
+                              <option key={m.solicitation_id} value={m.solicitation_id}>
+                                {m.solicitation_code || m.funding_agency} — {m.title} ({m.page_count}p)
+                              </option>
+                            ))}
+                          </select>
+                          {(() => {
+                            const activeMaster = masterSolicitations.find(
+                              (m) => m.solicitation_id === selectedMasterId
+                            );
+                            if (!activeMaster) return null;
+                            return (
+                              <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-[11px] text-cyan-200 flex items-center justify-between gap-2">
+                                <span className="truncate font-medium">
+                                  {activeMaster.title}
+                                </span>
+                                <span className="shrink-0 font-bold text-cyan-300">
+                                  {activeMaster.page_count} pages • Ready
+                                </span>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <FileText className="w-10 h-10 text-cyan-400 mx-auto mb-3" />
+                      <h3 className="text-sm font-semibold text-white mb-1">
+                        Agency Call / Solicitation PDF
+                      </h3>
+                      <p className="text-xs text-slate-400 mb-4">
+                        Ingests guidelines, format rules, budget caps
+                      </p>
+
+                      <input
+                        type="file"
+                        id="solicitationInput"
+                        accept=".pdf,application/pdf"
+                        onChange={(e) => {
+                          setSolicitationFile(e.target.files[0]);
+                          setSelectedMasterId('');
+                        }}
+                        className="hidden"
+                      />
+                      <label
+                        htmlFor="solicitationInput"
+                        className="inline-flex items-center gap-2 px-4 py-2 bg-navy-800 hover:bg-navy-700 text-xs font-semibold text-slate-200 rounded-lg cursor-pointer transition-colors"
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        {solicitationFile ? solicitationFile.name : 'Select Solicitation PDF'}
+                      </label>
+                    </>
+                  )}
+                </div>
               </div>
 
               {/* Proposal File */}
