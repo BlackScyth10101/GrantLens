@@ -63,8 +63,7 @@ desktop.ini
 *.sw?
 ~$*
 
-# Local Demo Recordings
-*.mp4
+# Local Demo Recordings (per-segment folders kept local)
 *.webm
 others/demo_segments/
 others/demo_2min_segments/
