@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   ShieldCheck,
@@ -213,6 +213,8 @@ function normalizeSubmissionItem(raw, maxFaCap) {
 export default function InstitutionPortal({
   user,
   token,
+  viewMode = 'institution',
+  onViewModeChange = null,
   onSignIn,
   onBackToWorkspace,
   onOpenCertificate,
@@ -243,65 +245,72 @@ export default function InstitutionPortal({
   const [dashboardLoadingId, setDashboardLoadingId] = useState(null);
   const [dashboardError, setDashboardError] = useState(null);
   const [aiGenerating, setAiGenerating] = useState(false);
+  const [queueReady, setQueueReady] = useState(Boolean(initialSubmissions));
 
-  const openReviewerDashboard = async (submission) => {
-    setDashboardError(null);
-    const isLiveUuid = UUID_REGEX.test(String(submission.id));
-    if (token && isLiveUuid) {
-      setDashboardLoadingId(submission.id);
-      try {
-        const res = await fetch(
-          `${API_BASE}/api/v1/institution/submissions/${submission.id}/dossier`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-          }
-        );
-        const data = await res.json().catch(() => null);
-        if (!res.ok || !data) {
-          throw new Error(
-            extractErrorMessage(data, 'Unable to load reviewer dashboard for this submission.')
+  const openReviewerDashboard = useCallback(
+    async (submission) => {
+      if (!submission) return;
+      setDashboardError(null);
+      const isLiveUuid = UUID_REGEX.test(String(submission.id));
+      if (token && isLiveUuid) {
+        setDashboardLoadingId(submission.id);
+        try {
+          const res = await fetch(
+            `${API_BASE}/api/v1/institution/submissions/${submission.id}/dossier`,
+            {
+              headers: { Authorization: `Bearer ${token}` },
+            }
           );
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data) {
+            throw new Error(
+              extractErrorMessage(data, 'Unable to load reviewer dashboard for this submission.')
+            );
+          }
+          setSelectedId(null);
+          setActiveDashboard({
+            submission,
+            auditResult: data,
+            aiReview: data.ai_review || null,
+          });
+          onViewModeChange?.('auditor');
+        } catch (err) {
+          setDashboardError(err.message);
+        } finally {
+          setDashboardLoadingId(null);
         }
-        setSelectedId(null);
-        setActiveDashboard({
-          submission,
-          auditResult: data,
-          aiReview: data.ai_review || null,
-        });
-      } catch (err) {
-        setDashboardError(err.message);
-      } finally {
-        setDashboardLoadingId(null);
+        return;
       }
-      return;
-    }
 
-    setSelectedId(null);
-    setActiveDashboard({
-      submission,
-      auditResult: {
-        submission_id: submission.id,
-        title: submission.grantTitle,
-        funding_agency: submission.fundingAgency,
-        pi_name: submission.piName,
-        institution_name: cohort.institutionName,
-        audit_score: submission.compositeScore,
-        institutional_signoff_ready: submission.status === 'Approved',
-        proposal_pages: 1,
-        findings: [],
-        budget_items: [],
-        document_metadata: {
-          section_texts: {
-            'Executive Risk Brief': submission.executiveRiskBrief,
+      setSelectedId(null);
+      setActiveDashboard({
+        submission,
+        auditResult: {
+          submission_id: submission.id,
+          title: submission.grantTitle,
+          funding_agency: submission.fundingAgency,
+          pi_name: submission.piName,
+          institution_name: cohort.institutionName,
+          audit_score: submission.compositeScore,
+          institutional_signoff_ready: submission.status === 'Approved',
+          proposal_pages: 1,
+          findings: [],
+          budget_items: [],
+          document_metadata: {
+            section_texts: {
+              'Executive Risk Brief': submission.executiveRiskBrief,
+            },
+          },
+          osp_executive_brief: {
+            recommendation_summary: submission.executiveRiskBrief,
           },
         },
-        osp_executive_brief: {
-          recommendation_summary: submission.executiveRiskBrief,
-        },
-      },
-      aiReview: null,
-    });
-  };
+        aiReview: null,
+      });
+      onViewModeChange?.('auditor');
+    },
+    [token, cohort.institutionName, onViewModeChange]
+  );
 
   const handleRunAiAuditForDashboard = async (submissionId) => {
     if (!token || !submissionId) return;
@@ -376,6 +385,10 @@ export default function InstitutionPortal({
         }
       } catch {
         // Retain local cohort baseline if institution endpoint is unavailable
+      } finally {
+        if (!cancelled) {
+          setQueueReady(true);
+        }
       }
     };
     loadInstitutionQueue();
@@ -383,6 +396,27 @@ export default function InstitutionPortal({
       cancelled = true;
     };
   }, [authorized, token, initialSubmissions]);
+
+  useEffect(() => {
+    if (
+      viewMode === 'auditor' &&
+      queueReady &&
+      !activeDashboard &&
+      !dashboardLoadingId &&
+      !dashboardError &&
+      submissions.length > 0
+    ) {
+      openReviewerDashboard(submissions[0]);
+    }
+  }, [
+    viewMode,
+    queueReady,
+    activeDashboard,
+    dashboardLoadingId,
+    dashboardError,
+    submissions,
+    openReviewerDashboard,
+  ]);
 
   const metrics = useMemo(() => {
     const total = submissions.length;
@@ -547,13 +581,44 @@ export default function InstitutionPortal({
     );
   }
 
-  if (activeDashboard) {
+  const showAuditorView =
+    viewMode === 'auditor' || (!onViewModeChange && Boolean(activeDashboard));
+
+  if (showAuditorView) {
+    if (!activeDashboard) {
+      return (
+        <div className="max-w-4xl mx-auto px-4 py-20 text-center space-y-3">
+          <div className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-navy-900 border border-navy-800 text-xs text-slate-300">
+            <Clock className="w-4 h-4 text-brand-400 animate-spin" />
+            <span>Loading faculty drafts and Reviewer Dashboard dossiers...</span>
+          </div>
+          {dashboardError && (
+            <p className="text-xs text-red-400">{dashboardError}</p>
+          )}
+        </div>
+      );
+    }
+
+    const activeSubmissionId =
+      activeDashboard.auditResult?.submission_id || activeDashboard.submission?.id;
+
     return (
       <SplitScreenAuditor
+        key={String(activeSubmissionId || 'default')}
         auditResult={activeDashboard.auditResult}
         aiReview={activeDashboard.aiReview}
         token={token}
-        onBack={() => setActiveDashboard(null)}
+        availableSubmissions={submissions}
+        selectedSubmissionId={activeSubmissionId}
+        onSelectSubmission={(nextId) => {
+          const target = submissions.find((s) => String(s.id) === String(nextId));
+          if (target) openReviewerDashboard(target);
+        }}
+        switchingSubmission={Boolean(dashboardLoadingId)}
+        onBack={() => {
+          setActiveDashboard(null);
+          onViewModeChange?.('institution');
+        }}
         onRunAiAudit={handleRunAiAuditForDashboard}
         aiGenerating={aiGenerating}
       />

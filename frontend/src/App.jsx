@@ -22,7 +22,6 @@ import { API_BASE } from './apiConfig';
 import AuthPortal from './components/portal/AuthPortal';
 import SubmissionPortal from './components/portal/SubmissionPortal';
 import InstitutionPortal from './components/InstitutionPortal';
-import SplitScreenAuditor from './components/SplitScreenAuditor';
 import AdminPortal from './components/AdminPortal';
 import CapstoneDemoBar from './components/CapstoneDemoBar';
 import CertificatePreviewModal from './components/CertificatePreviewModal';
@@ -408,15 +407,18 @@ function App() {
         />
       )}
 
-      {currentView === 'institution' && activeRole === 'INSTITUTION_ADMIN' && (
-        <InstitutionPortal
-          user={currentUser}
-          token={authToken}
-          onSignIn={() => navigateTo('auth')}
-          onBackToWorkspace={() => navigateTo('landing')}
-          onOpenCertificate={handleOpenCertificate}
-        />
-      )}
+      {(currentView === 'institution' || currentView === 'auditor') &&
+        activeRole === 'INSTITUTION_ADMIN' && (
+          <InstitutionPortal
+            user={currentUser}
+            token={authToken}
+            viewMode={currentView}
+            onViewModeChange={(mode) => navigateTo(mode)}
+            onSignIn={() => navigateTo('auth')}
+            onBackToWorkspace={() => navigateTo('landing')}
+            onOpenCertificate={handleOpenCertificate}
+          />
+        )}
 
       {currentView === 'admin' && activeRole === 'SUPER_ADMIN' && (
         <AdminPortal
@@ -425,10 +427,6 @@ function App() {
           onNavigate={navigateTo}
           onSignIn={() => navigateTo('auth')}
         />
-      )}
-
-      {currentView === 'auditor' && activeRole === 'INSTITUTION_ADMIN' && (
-        <SplitScreenAuditor onBack={() => navigateTo('institution')} />
       )}
 
       <CertificatePreviewModal
