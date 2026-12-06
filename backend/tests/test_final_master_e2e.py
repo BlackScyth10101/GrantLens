@@ -36,7 +36,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-import routers.week4_admin_and_audit as week4_router_mod
+import routers.admin_and_audit as admin_audit_router_mod
 import routes as routes_mod
 from auth import get_password_hash
 from database import Base, get_db
@@ -244,7 +244,7 @@ async def e2e_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(routes_mod, "UPLOAD_DIR", str(upload_dir))
-    monkeypatch.setattr(week4_router_mod, "UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setattr(admin_audit_router_mod, "UPLOAD_DIR", str(upload_dir))
     monkeypatch.setenv("MOCK_GEMINI_FALLBACK", "true")
     monkeypatch.setenv("ENABLE_CAPSTONE_DEMO", "true")
 
@@ -255,7 +255,7 @@ async def e2e_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         rules_collection_name=f"solicitation_rules_{suffix}",
         embedding_function=DeterministicHashEmbeddingFunction(),
     )
-    monkeypatch.setattr(week4_router_mod, "chroma_rag_service", isolated_chroma)
+    monkeypatch.setattr(admin_audit_router_mod, "chroma_rag_service", isolated_chroma)
 
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",

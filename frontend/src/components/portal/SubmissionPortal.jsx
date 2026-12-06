@@ -19,7 +19,7 @@
  * =============================================================================
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Upload,
   FileText,
@@ -38,16 +38,69 @@ import {
   Cpu,
   RefreshCw,
   Sliders,
+  Columns2,
+  Download,
 } from 'lucide-react';
 import { API_BASE, extractErrorMessage } from '../../apiConfig';
 import GeminiAdvisor from './GeminiAdvisor';
+import SplitScreenAuditor from '../SplitScreenAuditor';
 
-export default function SubmissionPortal({ user, token, onSignOut }) {
+const SAMPLE_AUDIT_PRESETS = [
+  {
+    id: 'compliant',
+    label: 'Compliant Quantum Proposal',
+    badge: '100% Pass • $248,500 Budget',
+    tone: 'emerald',
+    description:
+      '1.0" margins, >=10.2pt font, 5 budget items ($0.00 variance), and all required sections.',
+    title: 'Scalable Quantum Error Correction in Diamond NV Centers',
+    fundingAgency: 'NSF 24-500 (National Science Foundation)',
+    solicitationUrl: '/samples/NSF_24-500_Solicitation_Guidelines.pdf',
+    solicitationName: 'NSF_24-500_Solicitation_Guidelines.pdf',
+    proposalUrl: '/samples/NSF_24-500_Compliant_Proposal_Sample.pdf',
+    proposalName: 'NSF_24-500_Compliant_Proposal_Sample.pdf',
+  },
+  {
+    id: 'flawed',
+    label: 'Flawed Rough Draft',
+    badge: '20% Fail • AI Critique & Rewrite',
+    tone: 'amber',
+    description:
+      '0.42" narrow margins, 8.5pt footnote, missing budget/references, and weak prose for AI rewriting.',
+    title: 'AI Assistant for Classroom Learning (Rough Unpolished Draft)',
+    fundingAgency: 'NSF 24-500 (National Science Foundation)',
+    solicitationUrl: '/samples/NSF_24-500_Solicitation_Guidelines.pdf',
+    solicitationName: 'NSF_24-500_Solicitation_Guidelines.pdf',
+    proposalUrl: '/samples/NSF_24-500_Flawed_Draft_Sample.pdf',
+    proposalName: 'NSF_24-500_Flawed_Draft_Sample.pdf',
+  },
+];
+
+async function fetchSamplePdfAsFile(url, filename) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Could not load sample PDF '${filename}' (HTTP ${res.status}).`);
+  }
+  const blob = await res.blob();
+  return new File([blob], filename, { type: 'application/pdf' });
+}
+
+export default function SubmissionPortal({
+  user,
+  token,
+  onSignOut,
+  onOpenCertificate,
+}) {
   // ---------------------------------------------------------------------------
   // 1. FORM & INGESTION STATE
   // ---------------------------------------------------------------------------
   const [title, setTitle] = useState('');
   const [fundingAgency, setFundingAgency] = useState('NSF 24-500 (National Science Foundation)');
+  const [solicitationSource, setSolicitationSource] = useState('upload');
+  const [masterSolicitations, setMasterSolicitations] = useState([]);
+  const [selectedMasterId, setSelectedMasterId] = useState('');
+  const [masterLoading, setMasterLoading] = useState(false);
+  const [masterFetchError, setMasterFetchError] = useState(null);
   const [solicitationFile, setSolicitationFile] = useState(null);
   const [proposalFile, setProposalFile] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -67,14 +120,78 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiStep, setAiStep] = useState(1);
   const [aiError, setAiError] = useState(null);
+  const [showSplitAuditor, setShowSplitAuditor] = useState(false);
+  const [ospSubmitting, setOspSubmitting] = useState(false);
+  const [ospSubmittedStatus, setOspSubmittedStatus] = useState(null);
+  const [ospError, setOspError] = useState(null);
+  const [presetLoadingId, setPresetLoadingId] = useState(null);
+  const [activePresetLabel, setActivePresetLabel] = useState(null);
+
+  const fetchMasterSolicitations = useCallback(async () => {
+    if (!token) return;
+    setMasterLoading(true);
+    setMasterFetchError(null);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/admin/solicitations/master`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(extractErrorMessage(errData, 'Could not load Admin Master Solicitations.'));
+      }
+      const list = await res.json();
+      const items = Array.isArray(list) ? list : [];
+      setMasterSolicitations(items);
+      if (items.length > 0) {
+        setSelectedMasterId((prev) => prev || items[0].solicitation_id);
+      }
+    } catch (err) {
+      setMasterFetchError(err.message);
+    } finally {
+      setMasterLoading(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    fetchMasterSolicitations();
+  }, [fetchMasterSolicitations]);
+
+  const selectedMaster = masterSolicitations.find(
+    (item) => item.solicitation_id === selectedMasterId
+  ) || null;
+
+  const handleSelectMasterSolicitation = (masterId) => {
+    setSelectedMasterId(masterId);
+    const chosen = masterSolicitations.find((item) => item.solicitation_id === masterId);
+    if (chosen && chosen.funding_agency) {
+      setFundingAgency(chosen.funding_agency);
+    }
+  };
 
   // ---------------------------------------------------------------------------
   // 3. INGESTION SUBMISSION HANDLER
   // ---------------------------------------------------------------------------
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!solicitationFile || !proposalFile) {
-      setError('Please provide both the Solicitation (Call) PDF and your Draft Proposal PDF.');
+  const executeAuditUpload = async ({
+    submissionTitle,
+    agency,
+    solFile,
+    propFile,
+    sourceMode = solicitationSource,
+    masterId = selectedMasterId,
+  }) => {
+    if (!propFile) {
+      setError('Please select your Draft Proposal Manuscript PDF.');
+      return;
+    }
+    if (sourceMode === 'master') {
+      if (!masterId) {
+        setError('Please choose an Admin Master Solicitation or switch to Upload Solicitation PDF.');
+        return;
+      }
+    } else if (!solFile) {
+      setError('Please upload a Solicitation (Call) PDF or switch to Admin Rules.');
       return;
     }
 
@@ -82,10 +199,14 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
     setError(null);
 
     const formData = new FormData();
-    formData.append('title', title);
-    formData.append('funding_agency', fundingAgency);
-    formData.append('solicitation_file', solicitationFile);
-    formData.append('proposal_file', proposalFile);
+    formData.append('title', submissionTitle);
+    formData.append('funding_agency', agency);
+    if (sourceMode === 'master') {
+      formData.append('master_solicitation_id', masterId);
+    } else {
+      formData.append('solicitation_file', solFile);
+    }
+    formData.append('proposal_file', propFile);
 
     try {
       const response = await fetch(`${API_BASE}/api/v1/submissions/upload`, {
@@ -111,6 +232,47 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
       setError(err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    await executeAuditUpload({
+      submissionTitle: title,
+      agency: fundingAgency,
+      solFile: solicitationFile,
+      propFile: proposalFile,
+    });
+  };
+
+  const handleUseSamplePreset = async (preset, { autoSubmit = false } = {}) => {
+    setPresetLoadingId(preset.id);
+    setError(null);
+    setActivePresetLabel(null);
+    try {
+      const [solFile, propFile] = await Promise.all([
+        fetchSamplePdfAsFile(preset.solicitationUrl, preset.solicitationName),
+        fetchSamplePdfAsFile(preset.proposalUrl, preset.proposalName),
+      ]);
+      setTitle(preset.title);
+      setFundingAgency(preset.fundingAgency);
+      setSolicitationSource('upload');
+      setSolicitationFile(solFile);
+      setProposalFile(propFile);
+      setActivePresetLabel(preset.label);
+      if (autoSubmit) {
+        await executeAuditUpload({
+          submissionTitle: preset.title,
+          agency: preset.fundingAgency,
+          solFile,
+          propFile,
+          sourceMode: 'upload',
+        });
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPresetLoadingId(null);
     }
   };
 
@@ -156,19 +318,67 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
     }
   };
 
+  const handleSubmitToOsp = async () => {
+    if (!auditResult?.submission_id) return;
+    setOspSubmitting(true);
+    setOspError(null);
+    try {
+      const response = await fetch(
+        `${API_BASE}/api/v1/submissions/${auditResult.submission_id}/submit-to-osp`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            indirect_cost_rate: 48.5,
+            researcher_notes:
+              'Submitted from Researcher Workspace after pre-flight compliance audit.',
+          }),
+        }
+      );
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(extractErrorMessage(data, 'Failed to submit proposal to University OSP.'));
+      }
+      setOspSubmittedStatus(data.status || 'SUBMITTED_TO_OSP');
+    } catch (err) {
+      setOspError(err.message);
+    } finally {
+      setOspSubmitting(false);
+    }
+  };
+
   // ---------------------------------------------------------------------------
   // 5. RESET STATE TO SUBMIT NEW GRANT
   // ---------------------------------------------------------------------------
   const handleReset = () => {
     setAuditResult(null);
     setAiReview(null);
+    setShowSplitAuditor(false);
+    setOspSubmittedStatus(null);
+    setOspError(null);
     setSolicitationFile(null);
     setProposalFile(null);
     setTitle('');
+    setActivePresetLabel(null);
+    setPresetLoadingId(null);
     setActiveTab('formatting');
     setError(null);
     setAiError(null);
   };
+
+  if (auditResult && showSplitAuditor) {
+    return (
+      <SplitScreenAuditor
+        auditResult={auditResult}
+        aiReview={aiReview}
+        token={token}
+        onBack={() => setShowSplitAuditor(false)}
+      />
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8">
@@ -193,10 +403,6 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
         </div>
 
         <div className="flex items-center gap-3">
-          <span className="text-xs bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 px-3 py-1.5 rounded-full font-medium flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            FastAPI Dual-Engine Active
-          </span>
           <button
             onClick={onSignOut}
             className="text-xs bg-navy-800 hover:bg-navy-750 text-slate-300 px-3 py-1.5 rounded-lg border border-navy-700 transition-colors"
@@ -220,8 +426,107 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
               Pre-Flight Grant Audit Submission
             </h1>
             <p className="text-sm text-slate-400 mt-1">
-              Upload the agency solicitation PDF and your proposal manuscript. GrantLens evaluates page limits, font geometry, budget line-items, and mandatory sections.
+              Upload an agency solicitation PDF or pick one of the Admin&apos;s published Master Solicitations, then upload your draft proposal. GrantLens evaluates page limits, font geometry, budget line-items, and mandatory sections.
             </p>
+          </div>
+
+          {/* Sample Test Kit for Quick Researcher Audit Testing */}
+          <div className="mb-8 rounded-2xl border border-navy-750 bg-navy-950/70 p-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+              <div>
+                <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-brand-400" />
+                  Sample Audit Test Kit
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Load a pre-built NSF 24-500 solicitation + proposal pair into the form, run immediately, or download the raw PDFs.
+                </p>
+              </div>
+              <a
+                href="/samples/NSF_24-500_Solicitation_Guidelines.pdf"
+                download="NSF_24-500_Solicitation_Guidelines.pdf"
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 rounded-lg shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Solicitation PDF
+              </a>
+            </div>
+
+            {activePresetLabel && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  Loaded <strong>{activePresetLabel}</strong> into the submission fields below. Click{' '}
+                  <strong>Execute Automated Pre-Flight Compliance Audit</strong> to run it.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {SAMPLE_AUDIT_PRESETS.map((preset) => {
+                const isBusy = presetLoadingId === preset.id || loading;
+                const isCompliant = preset.tone === 'emerald';
+                return (
+                  <div
+                    key={preset.id}
+                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
+                      isCompliant
+                        ? 'border-emerald-500/30 bg-emerald-500/5'
+                        : 'border-amber-500/30 bg-amber-500/5'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <span className="text-xs font-bold text-white">{preset.label}</span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            isCompliant
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {preset.badge}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {preset.description}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleUseSamplePreset(preset, { autoSubmit: false })}
+                        className="px-3 py-1.5 rounded-lg bg-navy-800 hover:bg-navy-700 border border-navy-600 text-xs font-semibold text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Load into Form
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleUseSamplePreset(preset, { autoSubmit: true })}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                          isCompliant
+                            ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {presetLoadingId === preset.id ? 'Running...' : 'Load & Run Audit'}
+                      </button>
+                      <a
+                        href={preset.proposalUrl}
+                        download={preset.proposalName}
+                        className="ml-auto inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white underline underline-offset-2"
+                      >
+                        <Download className="w-3 h-3" />
+                        PDF
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {error && (
@@ -276,32 +581,145 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
                   <option value="DOE Early Career Research Program">DOE Early Career Research Program</option>
                   <option value="Horizon Europe Pillar II">Horizon Europe Pillar II</option>
                   <option value="Custom Agency Solicitation">Custom Agency Solicitation</option>
+                  {selectedMaster?.funding_agency &&
+                    ![
+                      'NSF 24-500 (National Science Foundation)',
+                      'NIH R01 Research Project Grant',
+                      'DOE Early Career Research Program',
+                      'Horizon Europe Pillar II',
+                      'Custom Agency Solicitation',
+                    ].includes(selectedMaster.funding_agency) && (
+                      <option value={selectedMaster.funding_agency}>
+                        {selectedMaster.funding_agency}
+                      </option>
+                    )}
                 </select>
               </div>
             </div>
 
             {/* Dual File Dropzones */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
-              {/* Solicitation File */}
-              <div className="border-2 border-dashed border-navy-750 hover:border-brand-500/50 rounded-2xl p-6 text-center transition-colors bg-navy-950/50">
-                <FileText className="w-10 h-10 text-cyan-400 mx-auto mb-3" />
-                <h3 className="text-sm font-semibold text-white mb-1">Agency Call / Solicitation PDF</h3>
-                <p className="text-xs text-slate-400 mb-4">Ingests guidelines, format rules, budget caps</p>
+              {/* Solicitation Source: Upload PDF OR Pick Admin Master Rules */}
+              <div className="border-2 border-dashed border-navy-750 hover:border-brand-500/50 rounded-2xl p-6 text-center transition-colors bg-navy-950/50 flex flex-col justify-between">
+                <div>
+                  <div className="inline-flex items-center gap-1 bg-navy-900 border border-navy-750 rounded-xl p-1 mb-4">
+                    <button
+                      type="button"
+                      onClick={() => setSolicitationSource('upload')}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        solicitationSource === 'upload'
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <Upload className="w-3 h-3" />
+                      Upload PDF
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSolicitationSource('master');
+                        if (selectedMaster?.funding_agency) {
+                          setFundingAgency(selectedMaster.funding_agency);
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+                        solicitationSource === 'master'
+                          ? 'bg-cyan-500 text-slate-950'
+                          : 'text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3" />
+                      Admin Rules ({masterSolicitations.length})
+                    </button>
+                  </div>
 
-                <input
-                  type="file"
-                  id="solicitationInput"
-                  accept=".pdf,application/pdf"
-                  onChange={(e) => setSolicitationFile(e.target.files[0])}
-                  className="hidden"
-                />
-                <label
-                  htmlFor="solicitationInput"
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-navy-800 hover:bg-navy-700 text-xs font-semibold text-slate-200 rounded-lg cursor-pointer transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  {solicitationFile ? solicitationFile.name : 'Select Solicitation PDF'}
-                </label>
+                  <FileText className="w-9 h-9 text-cyan-400 mx-auto mb-2.5" />
+                  <h3 className="text-sm font-semibold text-white mb-1">
+                    {solicitationSource === 'master'
+                      ? 'Published Admin Master Solicitation'
+                      : 'Agency Call / Solicitation PDF'}
+                  </h3>
+                  <p className="text-xs text-slate-400 mb-4">
+                    {solicitationSource === 'master'
+                      ? 'Reuse official agency rules already indexed into ChromaDB by Super Admin'
+                      : 'Ingests guidelines, format rules, budget caps'}
+                  </p>
+                </div>
+
+                {solicitationSource === 'upload' ? (
+                  <div>
+                    <input
+                      type="file"
+                      id="solicitationInput"
+                      accept=".pdf,application/pdf"
+                      onChange={(e) => setSolicitationFile(e.target.files[0])}
+                      className="hidden"
+                    />
+                    <label
+                      htmlFor="solicitationInput"
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-navy-800 hover:bg-navy-700 text-xs font-semibold text-slate-200 rounded-lg cursor-pointer transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {solicitationFile ? solicitationFile.name : 'Select Solicitation PDF'}
+                    </label>
+                  </div>
+                ) : (
+                  <div className="text-left space-y-2.5">
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={selectedMasterId}
+                        onChange={(e) => handleSelectMasterSolicitation(e.target.value)}
+                        disabled={masterLoading || masterSolicitations.length === 0}
+                        className="flex-1 bg-navy-900 border border-navy-700 rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400 disabled:opacity-50"
+                      >
+                        {masterSolicitations.length === 0 ? (
+                          <option value="">
+                            {masterLoading
+                              ? 'Loading Admin solicitations...'
+                              : 'No Master Solicitations published yet'}
+                          </option>
+                        ) : (
+                          masterSolicitations.map((item) => (
+                            <option key={item.solicitation_id} value={item.solicitation_id}>
+                              {item.solicitation_code} — {item.title} ({item.page_count}p)
+                            </option>
+                          ))
+                        )}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={fetchMasterSolicitations}
+                        disabled={masterLoading}
+                        title="Refresh Admin Master Solicitations"
+                        className="p-2 rounded-lg bg-navy-800 hover:bg-navy-700 border border-navy-700 text-slate-300 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${masterLoading ? 'animate-spin' : ''}`} />
+                      </button>
+                    </div>
+
+                    {masterFetchError && (
+                      <p className="text-[11px] text-amber-300">{masterFetchError}</p>
+                    )}
+
+                    {selectedMaster ? (
+                      <div className="px-3 py-2 rounded-lg bg-cyan-500/10 border border-cyan-500/25 text-[11px] text-cyan-200 flex items-center justify-between gap-2">
+                        <span className="truncate">
+                          <strong>{selectedMaster.solicitation_code}</strong> • {selectedMaster.funding_agency}
+                        </span>
+                        <span className="shrink-0 text-cyan-300 font-semibold">
+                          {selectedMaster.page_count} pages
+                        </span>
+                      </div>
+                    ) : (
+                      !masterLoading && (
+                        <p className="text-[11px] text-slate-400">
+                          Ask a Super Admin to publish a solicitation in /admin, or switch to Upload PDF.
+                        </p>
+                      )
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Proposal File */}
@@ -450,17 +868,69 @@ export default function SubmissionPortal({ user, token, onSignOut }) {
             </div>
 
             {/* Quick Action Button */}
-            {activeTab === 'formatting' && !aiReview && (
+            <div className="flex items-center gap-2">
               <button
-                onClick={handleRunAiAudit}
-                disabled={aiLoading}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-brand-500 hover:bg-brand-400 text-slate-950 text-xs font-bold rounded-xl transition-all shadow-md shadow-brand-500/20 cursor-pointer disabled:opacity-50"
+                type="button"
+                onClick={() => setShowSplitAuditor(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-navy-800 hover:bg-navy-750 text-brand-300 border border-brand-500/40 text-xs font-bold rounded-xl transition-all cursor-pointer"
               >
-                <Sparkles className="w-3.5 h-3.5" />
-                {aiLoading ? 'Evaluating with Gemini...' : 'Run Gemini AI Narrative Review'}
+                <Columns2 className="w-3.5 h-3.5 text-brand-400" />
+                Split-Screen Auditor
               </button>
-            )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenCertificate?.(auditResult.submission_id, {
+                    ...auditResult,
+                    piName: user?.full_name,
+                    institution_name: user?.institution,
+                    compositeScore:
+                      aiReview?.overall_composite_score ?? auditResult.audit_score,
+                    status: ospSubmittedStatus || 'DRAFT',
+                  })
+                }
+                className="inline-flex items-center gap-2 px-4 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-bold rounded-xl transition-all cursor-pointer"
+              >
+                <Award className="w-3.5 h-3.5" />
+                Official Compliance Certificate
+              </button>
+
+              {!ospSubmittedStatus ? (
+                <button
+                  type="button"
+                  disabled={ospSubmitting}
+                  onClick={handleSubmitToOsp}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-navy-800 hover:bg-navy-700 text-slate-100 border border-navy-600 text-xs font-bold rounded-xl transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <Building className="w-3.5 h-3.5 text-brand-400" />
+                  {ospSubmitting ? 'Submitting to OSP...' : 'Submit to University OSP'}
+                </button>
+              ) : (
+                <span className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  {ospSubmittedStatus}
+                </span>
+              )}
+
+              {activeTab === 'formatting' && !aiReview && (
+                <button
+                  onClick={handleRunAiAudit}
+                  disabled={aiLoading}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-brand-500 hover:bg-brand-400 text-slate-950 text-xs font-bold rounded-xl transition-all shadow-md shadow-brand-500/20 cursor-pointer disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {aiLoading ? 'Evaluating with Gemini...' : 'Run Gemini AI Narrative Review'}
+                </button>
+              )}
+            </div>
           </div>
+
+          {ospError && (
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+              {ospError}
+            </div>
+          )}
 
           {/* ===================================================================
               TAB 1: FORMATTING & HEURISTIC RULE ENGINE (WEEK 2)

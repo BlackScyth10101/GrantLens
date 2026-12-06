@@ -230,60 +230,151 @@ async def get_current_user_profile(
 # 2. DUAL DOCUMENT INGESTION & HEURISTIC COMPLIANCE AUDIT
 # ==============================================================================
 
+async def _read_validated_pdf(upload: UploadFile) -> bytes:
+    """Validate PDF MIME type / extension and enforce the 50MB size limit."""
+    filename = (upload.filename or "document.pdf").strip()
+    if (
+        upload.content_type
+        not in ["application/pdf", "application/x-pdf", "binary/octet-stream"]
+        and not filename.lower().endswith(".pdf")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Uploaded file '{filename}' must be a valid PDF format.",
+        )
+
+    raw_bytes = await upload.read()
+    if len(raw_bytes) > 50 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Uploaded documents exceed maximum permitted threshold of 50MB.",
+        )
+    return raw_bytes
+
+
 @router.post("/submissions/upload", response_model=SubmissionUploadResponse, status_code=status.HTTP_202_ACCEPTED)
 async def upload_and_ingest_grant(
     title: str = Form(..., description="Working title of the grant proposal"),
     funding_agency: str = Form(..., description="Target funding call (e.g. NSF 24-500)"),
-    solicitation_file: UploadFile = File(..., description="Agency solicitation guideline PDF"),
+    solicitation_file: Optional[UploadFile] = File(
+        None,
+        description="Agency solicitation guideline PDF (optional when master_solicitation_id is supplied)",
+    ),
+    master_solicitation_id: Optional[str] = Form(
+        None,
+        description="Optional UUID of an Admin-published Master Solicitation template",
+    ),
     proposal_file: UploadFile = File(..., description="Draft proposal manuscript PDF"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Ingests dual PDF grant artifacts through PyMuPDF & pdfplumber:
-    1. Validates PDF MIME types and enforces a 50MB file size ceiling.
-    2. Extracts geometry bounds (margins), font distributions, and financial tables.
-    3. Evaluates heuristic compliance rules (font >= 10pt, margins >= 0.75in, mandatory sections).
-    4. Persists submission, document metadata, and findings in the relational store.
+    Ingests grant PDF artifacts through PyMuPDF & pdfplumber:
+    1. Accepts either an uploaded solicitation PDF or a published master_solicitation_id.
+    2. Validates PDF MIME types and enforces a 50MB file size ceiling.
+    3. Extracts geometry bounds (margins), font distributions, and financial tables.
+    4. Evaluates heuristic compliance rules (font >= 10pt, margins >= 0.75in, mandatory sections).
+    5. Persists submission, document metadata, and findings in the relational store.
     """
-    # Validate MIME types
-    for f in [solicitation_file, proposal_file]:
-        if f.content_type not in ["application/pdf", "application/x-pdf", "binary/octet-stream"] and not f.filename.lower().endswith(".pdf"):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Uploaded file '{f.filename}' must be a valid PDF format.",
-            )
+    has_solicitation_file = (
+        solicitation_file is not None
+        and bool((solicitation_file.filename or "").strip())
+    )
+    master_id_raw = (master_solicitation_id or "").strip()
 
-    solicitation_bytes = await solicitation_file.read()
-    proposal_bytes = await proposal_file.read()
-
-    # Max threshold 50MB
-    if len(solicitation_bytes) > 50 * 1024 * 1024 or len(proposal_bytes) > 50 * 1024 * 1024:
+    if not has_solicitation_file and not master_id_raw:
         raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="Uploaded documents exceed maximum permitted threshold of 50MB.",
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload an agency solicitation PDF or select a published Master Solicitation.",
         )
 
-    # Ingest documents asynchronously through the dual pipeline
-    solicitation_ingest = await DocumentIngestionService.process_pdf(
-        solicitation_bytes, solicitation_file.filename, "SOLICITATION"
-    )
+    proposal_bytes = await _read_validated_pdf(proposal_file)
     proposal_ingest = await DocumentIngestionService.process_pdf(
-        proposal_bytes, proposal_file.filename, "DRAFT_PROPOSAL"
+        proposal_bytes, proposal_file.filename or "proposal.pdf", "DRAFT_PROPOSAL"
     )
 
-    # Persist physical PDF files to secure sub-directory
     sub_uuid = uuid.uuid4()
     sub_dir = os.path.join(UPLOAD_DIR, str(sub_uuid))
     os.makedirs(sub_dir, exist_ok=True)
 
-    solicitation_path = os.path.join(sub_dir, "solicitation.pdf")
     proposal_path = os.path.join(sub_dir, "proposal.pdf")
-
-    with open(solicitation_path, "wb") as f:
-        f.write(solicitation_bytes)
     with open(proposal_path, "wb") as f:
         f.write(proposal_bytes)
+
+    resolved_funding_agency = funding_agency.strip() or "NSF 24-500"
+    resolved_solicitation_id = resolved_funding_agency
+
+    if has_solicitation_file:
+        assert solicitation_file is not None
+        solicitation_bytes = await _read_validated_pdf(solicitation_file)
+        solicitation_ingest = await DocumentIngestionService.process_pdf(
+            solicitation_bytes,
+            solicitation_file.filename or "solicitation.pdf",
+            "SOLICITATION",
+        )
+        solicitation_path = os.path.join(sub_dir, "solicitation.pdf")
+        with open(solicitation_path, "wb") as f:
+            f.write(solicitation_bytes)
+
+        solicitation_pages = solicitation_ingest.page_count
+        doc_solicitation = Document(
+            submission_id=sub_uuid,
+            doc_type=DocumentType.SOLICITATION,
+            file_path=solicitation_path,
+            file_hash=hashlib.sha256(solicitation_bytes).hexdigest(),
+            page_count=solicitation_ingest.page_count,
+            extracted_metadata=solicitation_ingest.model_dump(mode="json"),
+        )
+    else:
+        try:
+            master_uuid = uuid.UUID(master_id_raw)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid master_solicitation_id format.",
+            ) from exc
+
+        master_res = await db.execute(
+            select(GrantSubmission)
+            .where(
+                GrantSubmission.id == master_uuid,
+                GrantSubmission.is_master_template == True,  # noqa: E712
+            )
+            .options(selectinload(GrantSubmission.documents))
+        )
+        master_sub = master_res.scalar_one_or_none()
+        if master_sub is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Selected master solicitation template was not found.",
+            )
+
+        master_sol_doc = next(
+            (d for d in master_sub.documents if d.doc_type == DocumentType.SOLICITATION),
+            None,
+        )
+        if master_sol_doc is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected master solicitation has no source PDF document attached.",
+            )
+
+        solicitation_pages = int(master_sol_doc.page_count or 0)
+        resolved_funding_agency = funding_agency.strip() or master_sub.funding_agency
+        resolved_solicitation_id = (
+            master_sub.solicitation_id
+            or master_sub.funding_agency
+            or resolved_funding_agency
+        )
+        doc_solicitation = Document(
+            submission_id=sub_uuid,
+            doc_type=DocumentType.SOLICITATION,
+            file_path=master_sol_doc.file_path,
+            file_hash=master_sol_doc.file_hash,
+            page_count=master_sol_doc.page_count,
+            extracted_metadata=dict(master_sol_doc.extracted_metadata or {}),
+            is_master_template=False,
+        )
 
     # Create root GrantSubmission record in DRAFT lifecycle state
     submission = GrantSubmission(
@@ -291,8 +382,8 @@ async def upload_and_ingest_grant(
         user_id=current_user.id,
         institution_id=current_user.institution_id,
         title=title,
-        funding_agency=funding_agency,
-        solicitation_id=funding_agency,
+        funding_agency=resolved_funding_agency,
+        solicitation_id=resolved_solicitation_id,
         status=SubmissionStatus.DRAFT.value,
         section_texts={
             sec: proposal_ingest.extracted_text_by_page.get(1, "")
@@ -302,14 +393,6 @@ async def upload_and_ingest_grant(
     db.add(submission)
 
     # Persist Document records with extracted PyMuPDF JSON metadata
-    doc_solicitation = Document(
-        submission_id=submission.id,
-        doc_type=DocumentType.SOLICITATION,
-        file_path=solicitation_path,
-        file_hash=hashlib.sha256(solicitation_bytes).hexdigest(),
-        page_count=solicitation_ingest.page_count,
-        extracted_metadata=solicitation_ingest.model_dump(mode="json"),
-    )
     doc_proposal = Document(
         submission_id=submission.id,
         doc_type=DocumentType.DRAFT_PROPOSAL,
@@ -415,7 +498,7 @@ async def upload_and_ingest_grant(
         submission_id=submission.id,
         title=submission.title,
         funding_agency=submission.funding_agency,
-        solicitation_pages=solicitation_ingest.page_count,
+        solicitation_pages=solicitation_pages,
         proposal_pages=proposal_ingest.page_count,
         total_budget_extracted=proposal_ingest.total_requested_budget,
         audit_score=audit_report.total_score,

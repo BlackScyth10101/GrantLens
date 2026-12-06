@@ -38,7 +38,7 @@ GrantLens/
 │   │   ├── core.py                          # Users, submissions, documents, audits, budget & AI reviews
 │   │   └── institution.py                   # Institutions, InstitutionalReviews & lifecycle state machine
 │   ├── routers/
-│   │   └── week5_institution_and_rewrites.py # OSP queue, submit-to-osp, decisions & stateful apply-rewrite
+│   │   └── institution_and_rewrites.py      # OSP queue, submit-to-osp, decisions & stateful apply-rewrite
 │   ├── services/
 │   │   ├── _gemini_client.py                # Shared Gemini client wrapper & fallback handling
 │   │   ├── section_rubric_scorer.py         # Section parser, Chroma rule lookup & 0-100 rubric scorer

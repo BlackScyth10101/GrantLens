@@ -26,8 +26,8 @@ from auth import get_password_hash
 from database import AsyncSessionLocal, init_db
 from models import User, UserRole
 from routes import router as api_v1_router, platform_telemetry
-from routers.week4_admin_and_audit import router as week4_router
-from routers.week5_institution_and_rewrites import router as week5_router
+from routers.admin_and_audit import router as admin_audit_router
+from routers.institution_and_rewrites import router as institution_rewrites_router
 from routers.certificate_router import router as certificate_router
 
 
@@ -103,10 +103,10 @@ app.add_middleware(
 app.include_router(api_v1_router)
 
 # Mount Week 4 Admin Governance, ChromaDB RAG, Budget Reconciliation & Scoring routes
-app.include_router(week4_router)
+app.include_router(admin_audit_router)
 
 # Mount Week 5 Multi-Tenant Institution, OSP Workflow & Stateful Rewrite routes
-app.include_router(week5_router)
+app.include_router(institution_rewrites_router)
 
 # Mount Compliance Certificate & Audit Dossier Export routes
 app.include_router(certificate_router)

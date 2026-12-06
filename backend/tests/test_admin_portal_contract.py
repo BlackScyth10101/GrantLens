@@ -31,7 +31,7 @@ PROJECT_ROOT = BACKEND_DIR.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-import routers.week4_admin_and_audit as week4_router_mod
+import routers.admin_and_audit as admin_audit_router_mod
 import routes as routes_mod
 from auth import get_password_hash
 from database import Base, get_db
@@ -54,7 +54,7 @@ async def admin_contract_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     upload_dir = tmp_path / "uploads"
     upload_dir.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(routes_mod, "UPLOAD_DIR", str(upload_dir))
-    monkeypatch.setattr(week4_router_mod, "UPLOAD_DIR", str(upload_dir))
+    monkeypatch.setattr(admin_audit_router_mod, "UPLOAD_DIR", str(upload_dir))
     monkeypatch.setenv("MOCK_GEMINI_FALLBACK", "true")
 
     suffix = uuid.uuid4().hex[:8]
@@ -65,7 +65,7 @@ async def admin_contract_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         embedding_function=DeterministicHashEmbeddingFunction(),
     )
     monkeypatch.setattr(routes_mod, "chroma_rag_service", isolated_chroma)
-    monkeypatch.setattr(week4_router_mod, "chroma_rag_service", isolated_chroma)
+    monkeypatch.setattr(admin_audit_router_mod, "chroma_rag_service", isolated_chroma)
 
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
