@@ -164,7 +164,10 @@ async def test_researcher_sample_kit_compliant_and_flawed(sample_kit_env: httpx.
         headers=headers,
     )
     assert comp_ai.status_code == 200, comp_ai.text
-    assert comp_ai.json()["overall_composite_score"] >= 75.0
+    comp_ai_json = comp_ai.json()
+    assert comp_ai_json["overall_composite_score"] >= 75.0
+    for critique in comp_ai_json.get("section_critiques", []):
+        assert "__LOCKED_" not in (critique.get("suggested_revision") or "")
 
     # 2. Flawed draft sample -> 20.0% FAILED, 5 findings
     flaw_up = await sample_kit_env.post(
