@@ -39,10 +39,51 @@ import {
   RefreshCw,
   Sliders,
   Columns2,
+  Download,
 } from 'lucide-react';
 import { API_BASE, extractErrorMessage } from '../../apiConfig';
 import GeminiAdvisor from './GeminiAdvisor';
 import SplitScreenAuditor from '../SplitScreenAuditor';
+
+const SAMPLE_AUDIT_PRESETS = [
+  {
+    id: 'compliant',
+    label: 'Compliant Quantum Proposal',
+    badge: '100% Pass • $248,500 Budget',
+    tone: 'emerald',
+    description:
+      '1.0" margins, >=10.2pt font, 5 budget items ($0.00 variance), and all required sections.',
+    title: 'Scalable Quantum Error Correction in Diamond NV Centers',
+    fundingAgency: 'NSF 24-500 (National Science Foundation)',
+    solicitationUrl: '/samples/NSF_24-500_Solicitation_Guidelines.pdf',
+    solicitationName: 'NSF_24-500_Solicitation_Guidelines.pdf',
+    proposalUrl: '/samples/NSF_24-500_Compliant_Proposal_Sample.pdf',
+    proposalName: 'NSF_24-500_Compliant_Proposal_Sample.pdf',
+  },
+  {
+    id: 'flawed',
+    label: 'Flawed Rough Draft',
+    badge: '20% Fail • AI Critique & Rewrite',
+    tone: 'amber',
+    description:
+      '0.42" narrow margins, 8.5pt footnote, missing budget/references, and weak prose for AI rewriting.',
+    title: 'AI Assistant for Classroom Learning (Rough Unpolished Draft)',
+    fundingAgency: 'NSF 24-500 (National Science Foundation)',
+    solicitationUrl: '/samples/NSF_24-500_Solicitation_Guidelines.pdf',
+    solicitationName: 'NSF_24-500_Solicitation_Guidelines.pdf',
+    proposalUrl: '/samples/NSF_24-500_Flawed_Draft_Sample.pdf',
+    proposalName: 'NSF_24-500_Flawed_Draft_Sample.pdf',
+  },
+];
+
+async function fetchSamplePdfAsFile(url, filename) {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Could not load sample PDF '${filename}' (HTTP ${res.status}).`);
+  }
+  const blob = await res.blob();
+  return new File([blob], filename, { type: 'application/pdf' });
+}
 
 export default function SubmissionPortal({
   user,
@@ -78,13 +119,14 @@ export default function SubmissionPortal({
   const [ospSubmitting, setOspSubmitting] = useState(false);
   const [ospSubmittedStatus, setOspSubmittedStatus] = useState(null);
   const [ospError, setOspError] = useState(null);
+  const [presetLoadingId, setPresetLoadingId] = useState(null);
+  const [activePresetLabel, setActivePresetLabel] = useState(null);
 
   // ---------------------------------------------------------------------------
   // 3. INGESTION SUBMISSION HANDLER
   // ---------------------------------------------------------------------------
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!solicitationFile || !proposalFile) {
+  const executeAuditUpload = async ({ submissionTitle, agency, solFile, propFile }) => {
+    if (!solFile || !propFile) {
       setError('Please provide both the Solicitation (Call) PDF and your Draft Proposal PDF.');
       return;
     }
@@ -93,10 +135,10 @@ export default function SubmissionPortal({
     setError(null);
 
     const formData = new FormData();
-    formData.append('title', title);
-    formData.append('funding_agency', fundingAgency);
-    formData.append('solicitation_file', solicitationFile);
-    formData.append('proposal_file', proposalFile);
+    formData.append('title', submissionTitle);
+    formData.append('funding_agency', agency);
+    formData.append('solicitation_file', solFile);
+    formData.append('proposal_file', propFile);
 
     try {
       const response = await fetch(`${API_BASE}/api/v1/submissions/upload`, {
@@ -122,6 +164,45 @@ export default function SubmissionPortal({
       setError(err.message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    await executeAuditUpload({
+      submissionTitle: title,
+      agency: fundingAgency,
+      solFile: solicitationFile,
+      propFile: proposalFile,
+    });
+  };
+
+  const handleUseSamplePreset = async (preset, { autoSubmit = false } = {}) => {
+    setPresetLoadingId(preset.id);
+    setError(null);
+    setActivePresetLabel(null);
+    try {
+      const [solFile, propFile] = await Promise.all([
+        fetchSamplePdfAsFile(preset.solicitationUrl, preset.solicitationName),
+        fetchSamplePdfAsFile(preset.proposalUrl, preset.proposalName),
+      ]);
+      setTitle(preset.title);
+      setFundingAgency(preset.fundingAgency);
+      setSolicitationFile(solFile);
+      setProposalFile(propFile);
+      setActivePresetLabel(preset.label);
+      if (autoSubmit) {
+        await executeAuditUpload({
+          submissionTitle: preset.title,
+          agency: preset.fundingAgency,
+          solFile,
+          propFile,
+        });
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setPresetLoadingId(null);
     }
   };
 
@@ -211,6 +292,8 @@ export default function SubmissionPortal({
     setSolicitationFile(null);
     setProposalFile(null);
     setTitle('');
+    setActivePresetLabel(null);
+    setPresetLoadingId(null);
     setActiveTab('formatting');
     setError(null);
     setAiError(null);
@@ -275,6 +358,105 @@ export default function SubmissionPortal({
             <p className="text-sm text-slate-400 mt-1">
               Upload the agency solicitation PDF and your proposal manuscript. GrantLens evaluates page limits, font geometry, budget line-items, and mandatory sections.
             </p>
+          </div>
+
+          {/* Sample Test Kit for Quick Researcher Audit Testing */}
+          <div className="mb-8 rounded-2xl border border-navy-750 bg-navy-950/70 p-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+              <div>
+                <h2 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-brand-400" />
+                  Sample Audit Test Kit
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Load a pre-built NSF 24-500 solicitation + proposal pair into the form, run immediately, or download the raw PDFs.
+                </p>
+              </div>
+              <a
+                href="/samples/NSF_24-500_Solicitation_Guidelines.pdf"
+                download="NSF_24-500_Solicitation_Guidelines.pdf"
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-1.5 rounded-lg shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download Solicitation PDF
+              </a>
+            </div>
+
+            {activePresetLabel && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>
+                  Loaded <strong>{activePresetLabel}</strong> into the submission fields below. Click{' '}
+                  <strong>Execute Automated Pre-Flight Compliance Audit</strong> to run it.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {SAMPLE_AUDIT_PRESETS.map((preset) => {
+                const isBusy = presetLoadingId === preset.id || loading;
+                const isCompliant = preset.tone === 'emerald';
+                return (
+                  <div
+                    key={preset.id}
+                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 ${
+                      isCompliant
+                        ? 'border-emerald-500/30 bg-emerald-500/5'
+                        : 'border-amber-500/30 bg-amber-500/5'
+                    }`}
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                        <span className="text-xs font-bold text-white">{preset.label}</span>
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            isCompliant
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          {preset.badge}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        {preset.description}
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleUseSamplePreset(preset, { autoSubmit: false })}
+                        className="px-3 py-1.5 rounded-lg bg-navy-800 hover:bg-navy-700 border border-navy-600 text-xs font-semibold text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Load into Form
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => handleUseSamplePreset(preset, { autoSubmit: true })}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 ${
+                          isCompliant
+                            ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {presetLoadingId === preset.id ? 'Running...' : 'Load & Run Audit'}
+                      </button>
+                      <a
+                        href={preset.proposalUrl}
+                        download={preset.proposalName}
+                        className="ml-auto inline-flex items-center gap-1 text-[11px] text-slate-300 hover:text-white underline underline-offset-2"
+                      >
+                        <Download className="w-3 h-3" />
+                        PDF
+                      </a>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
           {error && (
