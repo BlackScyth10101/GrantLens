@@ -1,6 +1,6 @@
 # GrantLens
 
-Pre-flight grant compliance, AI peer-review, and institutional OSP sign-off platform for academic researchers. Built for **CSE299 Section 3, Group 3** at North South University by **Hasin Anzum Inan**, **Anas Ibne Majbha**, **Tazreen Alam**, and **Israt Jahan Susmi**.
+Pre-flight grant compliance, AI peer-review, and institutional OSP sign-off platform for academic researchers. Built for **CSE299 Section 3, Group 3** at North South University by **Hasin Anzum Inan**, **Anas Ibne Majbha**, **Tazreen Alam**.
 
 GrantLens catches desk-rejection formatting errors, F&A indirect cost cap breaches, and weak proposal sections before manuscripts go out to federal funding agencies (NSF, NIH, DOE) or university Offices of Sponsored Projects (OSP).
 
