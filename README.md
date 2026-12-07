@@ -174,3 +174,4 @@ python -m pytest -q --ignore=tests/test_ingestion_pipeline.py
 cd frontend
 npm run lint && npm run build
 ```
+demo link https://drive.google.com/drive/folders/1B4RhEDN6Byw0OBalczChbraDUnQKcX-v?usp=sharing
