@@ -109,7 +109,6 @@ Interactive OpenAPI docs will be available at `http://127.0.0.1:8000/docs`.
 cd frontend
 npm install
 npm run dev
-```
 
 Open `http://localhost:5173`. If your backend runs on a non-default port or host, set `VITE_API_BASE_URL` before starting Vite (defaults to `http://127.0.0.1:8000`).
 
@@ -117,7 +116,6 @@ Open `http://localhost:5173`. If your backend runs on a non-default port or host
 
 ```bash
 docker compose up --build
-```
 
 This starts `grantlens_postgres_db` on port `5432` and `grantlens_fastapi_web` on port `8000`.
 
